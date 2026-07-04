@@ -41,10 +41,3 @@ pub fn reduction<T>(_basis: &impl std::any::Any, initial: T) -> T {
 pub fn singleton<T>(value: T) -> T {
     value
 }
-
-/// Binds an `#[mvar]` function for invocation.
-///
-/// Placeholder: returns the function unchanged.
-pub fn bind<F: Clone>(f: F) -> F {
-    f
-}

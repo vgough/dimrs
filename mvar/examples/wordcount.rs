@@ -12,7 +12,7 @@
 use mvar::{bind, from_seq, mvar, read_lines, reduction, singleton, MvarCtx};
 
 fn main() {
-    let top_word = bind(top_word);
+    let top_word = bind!(top_word);
     let ctx = MvarCtx::new();
     let filename = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/wordcount.rs");
 

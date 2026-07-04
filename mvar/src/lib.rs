@@ -3,29 +3,13 @@
 //! Programs annotated with [`mvar`] operate over *dimensional variables* — values
 //! that represent an entire set of possibilities. The macro rewrites sequential-
 //! looking code into an [Ironbeam](https://github.com/nhubbard/ironbeam) pipeline.
-//!
-//! # Example (future)
-//!
-//! ```ignore
-//! use mvar::{mvar, mvar_fn, MvarCtx};
-//!
-//! #[mvar_fn]
-//! fn range(ctx: &MvarCtx, start: i32, end: i32) -> impl Iterator<Item = i32> {
-//!     start..end
-//! }
-//!
-//! #[mvar]
-//! fn example(ctx: &MvarCtx) {
-//!     let x = range(ctx, 0, 5);
-//!     // ...
-//! }
-//! ```
 
-pub use mvar_macros::{mvar, mvar_fn};
+pub use mvar_macros::{bind, mvar, mvar_fn};
 
+pub mod registry;
 pub mod stdlib;
 
-pub use stdlib::{bind, from_seq, read_lines, reduction, singleton};
+pub use stdlib::{from_seq, read_lines, reduction, singleton};
 
 /// Execution mode for an mvar pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -40,10 +24,10 @@ pub enum ExecutionMode {
 /// Context for building and running mvar pipelines.
 ///
 /// Holds the Ironbeam `Pipeline` that `#[mvar]` functions compile into.
-/// Placeholder until Ironbeam integration is wired up.
 #[derive(Debug, Default)]
 pub struct MvarCtx {
     mode: ExecutionMode,
+    function_name: std::cell::Cell<Option<&'static str>>,
 }
 
 impl MvarCtx {
@@ -54,11 +38,32 @@ impl MvarCtx {
 
     /// Creates a context with the given execution mode.
     pub fn with_mode(mode: ExecutionMode) -> Self {
-        Self { mode }
+        Self {
+            mode,
+            ..Self::default()
+        }
     }
 
     /// Returns the configured execution mode.
     pub fn execution_mode(&self) -> ExecutionMode {
         self.mode
+    }
+
+    /// Returns the registry name of the `#[mvar]` entry function currently
+    /// executing, if any.
+    ///
+    /// Set by generated `mvar_impl` wrappers at pipeline entry.
+    pub fn function_name(&self) -> Option<&'static str> {
+        self.function_name.get()
+    }
+
+    /// Records the active entry function for this context.
+    pub fn enter_function(ctx: &Self, name: &'static str) {
+        ctx.function_name.set(Some(name));
+    }
+
+    /// Clears the active entry function name.
+    pub fn clear_function(&self) {
+        self.function_name.set(None);
     }
 }
