@@ -23,6 +23,10 @@
 
 pub use mvar_macros::{mvar, mvar_fn};
 
+pub mod stdlib;
+
+pub use stdlib::{bind, from_seq, read_lines, reduction, singleton};
+
 /// Execution mode for an mvar pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExecutionMode {
