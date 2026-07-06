@@ -1,4 +1,6 @@
+use crate::analyze::analyze;
 use crate::naming::{fn_module_ident, function_registry_key_tokens, mvar_impl_ident};
+use crate::synthesize::{compile_error, synthesize};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::ItemFn;
@@ -9,6 +11,11 @@ pub fn expand_mvar(input: ItemFn) -> TokenStream {
     let fn_attrs = &input.attrs;
     let fn_sig = &input.sig;
     let fn_block = &input.block;
+
+    let impl_body = match analyze(&input) {
+        Ok(program) => synthesize(&input, &program),
+        Err(message) => compile_error(&message),
+    };
 
     let module_ident = fn_module_ident(fn_ident);
     let name_const = format_ident!("__MVAR_NAME_{}", fn_ident);
@@ -44,7 +51,7 @@ pub fn expand_mvar(input: ItemFn) -> TokenStream {
             pub #impl_sig {
                 let _ = &*ENSURE_REGISTERED;
                 ::mvar::MvarCtx::enter_function(ctx, NAME);
-                #fn_block
+                #impl_body
             }
         }
     }

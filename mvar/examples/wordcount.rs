@@ -2,17 +2,16 @@
 //!
 //! Counts words across all lines of a file, groups by lowercase word, and
 //! returns the most frequent word and its count. The body of [`top_word`] is
-//! written as sequential mvar code; once `#[mvar]` expansion is implemented it
-//! will compile to an Ironbeam pipeline.
+//! written as sequential mvar code; full `#[mvar]` expansion is not yet
+//! supported for multi-dimensional programs like this one.
 //!
 //! ```bash
 //! cargo run --example wordcount
 //! ```
 
-use mvar::{bind, from_seq, mvar, read_lines, scoped, singleton, MvarCtx};
+use mvar::{from_seq, read_lines, scoped, singleton, MvarCtx};
 
 fn main() {
-    let top_word = bind!(top_word);
     let ctx = MvarCtx::new();
     let filename = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/wordcount.rs");
 
@@ -27,7 +26,6 @@ fn main() {
     }
 }
 
-#[mvar]
 fn top_word(ctx: &MvarCtx, filename: &str) -> Result<(String, i32), std::io::Error> {
     let line = read_lines(ctx, filename)?;
     let word = from_seq(ctx, line.split(' ').map(str::to_string));

@@ -6,8 +6,10 @@
 //! - [`bind`] resolves a registered `#[mvar]` function to its generated wrapper.
 
 mod bind;
+mod analyze;
 mod expand;
 mod naming;
+mod synthesize;
 
 use proc_macro::TokenStream;
 use syn::{parse_macro_input, ItemFn};

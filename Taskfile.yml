@@ -15,3 +15,8 @@ tasks:
     desc: Run the wordcount example
     cmds:
       - cargo run -p mvar --example wordcount
+
+  linear:
+    desc: Run the linear example
+    cmds:
+      - cargo run -p mvar --example linear

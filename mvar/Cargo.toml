@@ -7,4 +7,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow = "1"
+ironbeam = { version = "4", default-features = false }
 mvar-macros = { path = "../mvar-macros" }

@@ -9,7 +9,7 @@ pub use mvar_macros::{bind, mvar, mvar_fn};
 pub mod registry;
 pub mod stdlib;
 
-pub use stdlib::{from_seq, read_lines, scoped, singleton};
+pub use stdlib::{from_seq, range, read_lines, scoped, singleton};
 
 /// Execution mode for an mvar pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -65,5 +65,16 @@ impl MvarCtx {
     /// Clears the active entry function name.
     pub fn clear_function(&self) {
         self.function_name.set(None);
+    }
+
+    /// Collects an Ironbeam `PCollection` using the configured execution mode.
+    pub fn collect<T>(&self, coll: ironbeam::PCollection<T>) -> anyhow::Result<Vec<T>>
+    where
+        T: ironbeam::Element + Send + Sync + 'static,
+    {
+        match self.execution_mode() {
+            ExecutionMode::Sequential => coll.collect_seq(),
+            ExecutionMode::Parallel => coll.collect_par(None, None),
+        }
     }
 }

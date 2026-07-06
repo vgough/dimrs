@@ -30,6 +30,14 @@ where
     iter.into_iter().next().unwrap_or_default()
 }
 
+/// Yields each integer in the half-open range `[min, max)`.
+///
+/// Placeholder: returns the first value in the range, or `0` if empty.
+#[mvar_fn]
+pub fn range(_ctx: &MvarCtx, min: i64, max: i64) -> i64 {
+    (min..max).next().unwrap_or_default()
+}
+
 /// Defines a scoped reduction variable grouped by `basis`.
 ///
 /// Placeholder: returns `initial` unchanged.

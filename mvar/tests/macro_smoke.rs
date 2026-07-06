@@ -1,18 +1,13 @@
-use mvar::{bind, mvar, mvar_fn, registry, MvarCtx};
-
-#[mvar_fn]
-fn range(_ctx: &MvarCtx, start: i32, end: i32) -> std::ops::Range<i32> {
-    start..end
-}
+use mvar::{bind, mvar, range, registry, singleton, MvarCtx};
 
 #[mvar]
-fn example(ctx: &MvarCtx) {
-    let name = ctx.function_name().expect("function_name set by mvar_impl");
-    assert!(
-        name.ends_with("::example"),
-        "expected registry key ending in '::example', got {name:?}"
-    );
-    let _x = range(ctx, 0, 5);
+fn example(ctx: &MvarCtx, min: i64, max: i64) -> i64 {
+    let i = range(ctx, min, max);
+    let mut total = singleton(0);
+    if i > 0 {
+        total += i;
+    }
+    total
 }
 
 #[test]
@@ -21,7 +16,18 @@ fn macros_compile() {
     assert_eq!(ctx.function_name(), None);
 
     let example = bind!(example);
-    example(&ctx);
+    assert_eq!(example(&ctx, 1, 4), 6);
+}
+
+#[test]
+fn enter_function_sets_name() {
+    let ctx = MvarCtx::new();
+    let example = bind!(example);
+    let _ = example(&ctx, 1, 4);
+    assert_eq!(
+        ctx.function_name(),
+        Some(concat!(module_path!(), "::example"))
+    );
 }
 
 #[test]
