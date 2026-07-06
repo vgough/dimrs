@@ -1,0 +1,17 @@
+version: '3'
+
+tasks:
+  default:
+    desc: List available tasks
+    cmds:
+      - task --list
+
+  test:
+    desc: Run the test suite
+    cmds:
+      - cargo test
+
+  wordcount:
+    desc: Run the wordcount example
+    cmds:
+      - cargo run -p mvar --example wordcount

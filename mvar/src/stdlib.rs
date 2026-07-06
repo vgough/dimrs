@@ -33,7 +33,7 @@ where
 /// Defines a scoped reduction variable grouped by `basis`.
 ///
 /// Placeholder: returns `initial` unchanged.
-pub fn reduction<T>(_basis: &impl std::any::Any, initial: T) -> T {
+pub fn scoped<T>(_basis: &impl std::any::Any, initial: T) -> T {
     initial
 }
 

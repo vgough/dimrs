@@ -9,7 +9,7 @@
 //! cargo run --example wordcount
 //! ```
 
-use mvar::{bind, from_seq, mvar, read_lines, reduction, singleton, MvarCtx};
+use mvar::{bind, from_seq, mvar, read_lines, scoped, singleton, MvarCtx};
 
 fn main() {
     let top_word = bind!(top_word);
@@ -34,12 +34,15 @@ fn top_word(ctx: &MvarCtx, filename: &str) -> Result<(String, i32), std::io::Err
     let word = to_lower(word);
 
     // Reduce to get a count per word.
-    let mut count = reduction(&word, 0);
+    let mut count = scoped(&word, 0);
     if !word.is_empty() {
+        // `count` is conditional on `word`, forming a cartesian product of the
+        // two. Since `count` is scoped to `word`, this forms a partial reduction.
         count += 1;
     }
 
     // And flatten to a singleton to get the most frequent word.
+    // `singleton` is like `reduction` but across all dimensions.
     let mut best = singleton(String::new());
     let mut best_count = singleton(0);
     if count > best_count {

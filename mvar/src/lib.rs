@@ -9,7 +9,7 @@ pub use mvar_macros::{bind, mvar, mvar_fn};
 pub mod registry;
 pub mod stdlib;
 
-pub use stdlib::{from_seq, read_lines, reduction, singleton};
+pub use stdlib::{from_seq, read_lines, scoped, singleton};
 
 /// Execution mode for an mvar pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
