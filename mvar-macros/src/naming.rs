@@ -69,8 +69,10 @@ pub fn producer_ident(var_ident: &SynIdent, role: ProducerRole) -> Ident {
     format_ident!("{}_{}", var_ident, role.suffix())
 }
 
-/// Registry key for an entry function: `{module_path}::{fn_ident}`.
-pub fn function_registry_key_tokens(fn_ident: &SynIdent) -> proc_macro2::TokenStream {
+/// Fully-qualified name for an entry / `#[mvar]` function:
+/// `{module_path}::{fn_ident}`. Used for `MvarCtx::enter_function`, not a
+/// link-time registry.
+pub fn function_name_tokens(fn_ident: &SynIdent) -> proc_macro2::TokenStream {
     quote::quote! { concat!(module_path!(), "::", stringify!(#fn_ident)) }
 }
 

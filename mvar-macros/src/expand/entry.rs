@@ -1,5 +1,5 @@
 use crate::analyze::analyze;
-use crate::naming::{fn_module_ident, function_registry_key_tokens, mvar_impl_ident};
+use crate::naming::{fn_module_ident, function_name_tokens, mvar_impl_ident};
 use crate::synthesize::{compile_error, synthesize};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -40,7 +40,7 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
     let name_const = format_ident!("__MVAR_NAME_{}", fn_ident);
     let impl_ident = mvar_impl_ident();
     let typecheck_ident = format_ident!("__mvar_typecheck_{}", fn_ident);
-    let registry_key = function_registry_key_tokens(fn_ident);
+    let name_tokens = function_name_tokens(fn_ident);
 
     let mut impl_sig = input.sig.clone();
     impl_sig.ident = impl_ident.clone();
@@ -51,7 +51,6 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
     Ok(quote! {
         #(#fn_attrs)*
         #fn_vis #fn_sig {
-            let _ = &*#module_ident::ENSURE_REGISTERED;
             #module_ident::#impl_ident(#(#call_args),*)
         }
 
@@ -62,7 +61,7 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
 
         #[doc(hidden)]
         #[allow(non_snake_case, non_upper_case_globals)]
-        const #name_const: &str = #registry_key;
+        const #name_const: &str = #name_tokens;
 
         #[doc(hidden)]
         #[allow(non_snake_case, unused)]
@@ -71,15 +70,7 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
 
             pub const NAME: &str = #name_const;
 
-            pub static ENSURE_REGISTERED: ::std::sync::LazyLock<()> =
-                ::std::sync::LazyLock::new(|| {
-                    ::mvar::registry::register_function(::mvar::registry::FunctionEntry {
-                        name: NAME,
-                    });
-                });
-
             pub #impl_sig {
-                let _ = &*ENSURE_REGISTERED;
                 ::mvar::MvarCtx::enter_function(ctx, NAME);
                 #impl_body
             }

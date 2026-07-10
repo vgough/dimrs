@@ -7,8 +7,8 @@
 //! - [`mvar_generator`] turns a producer function returning `PCollection<T>`
 //!   into a dimensional constructor usable inside `#[mvar]` / `#[mvar_entry]`
 //!   functions.
-//! - [`bind`] resolves a registered `#[mvar]` / `#[mvar_entry]` function to its
-//!   generated wrapper.
+//! - [`bind`] resolves an `#[mvar]` / `#[mvar_entry]` function to its generated
+//!   wrapper.
 
 mod bind;
 mod analyze;

@@ -1,4 +1,4 @@
-use mvar::{bind, mvar, mvar_entry, range, registry, singleton, MvarCtx};
+use mvar::{bind, mvar, mvar_entry, range, singleton, MvarCtx};
 
 #[mvar_entry]
 fn example(ctx: &MvarCtx, min: i64, max: i64) -> i64 {
@@ -25,14 +25,6 @@ fn enter_function_sets_name() {
         ctx.function_name(),
         Some(concat!(module_path!(), "::example"))
     );
-}
-
-#[test]
-fn example_is_registered() {
-    let name = concat!(module_path!(), "::example");
-    let _ = example(&MvarCtx::new(), 1, 2);
-    assert!(registry::get_function(name).is_some());
-    assert!(registry::list_functions().contains(&name));
 }
 
 #[mvar]

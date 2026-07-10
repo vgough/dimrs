@@ -19,7 +19,7 @@ use syn::{FnArg, GenericArgument, Ident, ItemFn, Pat, PathArguments, ReturnType,
 ///   equivalent pipeline.
 ///
 /// Both are registered in [`mvar::registry`] under `{module_path}::{name}`
-/// so [`bind!`](crate::bind) and friends can validate linkage.
+/// for introspection.
 pub fn expand_generator(input: ItemFn) -> TokenStream {
     match try_expand_generator(input) {
         Ok(tokens) => tokens,

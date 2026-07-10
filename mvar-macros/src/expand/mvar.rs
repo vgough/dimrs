@@ -1,5 +1,5 @@
 use crate::analyze::analyze;
-use crate::naming::{fn_module_ident, function_registry_key_tokens, mvar_impl_ident};
+use crate::naming::{fn_module_ident, function_name_tokens, mvar_impl_ident};
 use crate::synthesize::{compile_error, synthesize};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -20,7 +20,7 @@ pub fn expand_mvar(input: ItemFn) -> TokenStream {
     let module_ident = fn_module_ident(fn_ident);
     let name_const = format_ident!("__MVAR_NAME_{}", fn_ident);
     let impl_ident = mvar_impl_ident();
-    let registry_key = function_registry_key_tokens(fn_ident);
+    let name_tokens = function_name_tokens(fn_ident);
 
     let mut impl_sig = input.sig.clone();
     impl_sig.ident = impl_ident;
@@ -32,7 +32,7 @@ pub fn expand_mvar(input: ItemFn) -> TokenStream {
 
         #[doc(hidden)]
         #[allow(non_snake_case, non_upper_case_globals)]
-        const #name_const: &str = #registry_key;
+        const #name_const: &str = #name_tokens;
 
         #[doc(hidden)]
         #[allow(non_snake_case, unused)]
@@ -41,15 +41,7 @@ pub fn expand_mvar(input: ItemFn) -> TokenStream {
 
             pub const NAME: &str = #name_const;
 
-            pub static ENSURE_REGISTERED: ::std::sync::LazyLock<()> =
-                ::std::sync::LazyLock::new(|| {
-                    ::mvar::registry::register_function(::mvar::registry::FunctionEntry {
-                        name: NAME,
-                    });
-                });
-
             pub #impl_sig {
-                let _ = &*ENSURE_REGISTERED;
                 ::mvar::MvarCtx::enter_function(ctx, NAME);
                 #impl_body
             }

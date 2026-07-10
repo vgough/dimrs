@@ -84,8 +84,8 @@ impl MvarCtx {
         self.pipeline.borrow().clone()
     }
 
-/// Returns the registry name of the `#[mvar_entry]` / `#[mvar]` function
-/// currently executing, if any.
+/// Returns the fully-qualified name of the `#[mvar_entry]` / `#[mvar]`
+/// function currently executing, if any.
 ///
 /// Set by generated `mvar_impl` wrappers at pipeline entry.
     pub fn function_name(&self) -> Option<&'static str> {
