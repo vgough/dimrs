@@ -1,10 +1,25 @@
 //! Dimensional programming in Rust via proc macros.
 //!
-//! Programs annotated with [`mvar`] operate over *dimensional variables* — values
-//! that represent an entire set of possibilities. The macro rewrites sequential-
-//! looking code into an [Ironbeam](https://github.com/nhubbard/ironbeam) pipeline.
+//! Programs annotated with [`mvar_entry`] (or [`mvar`]) operate over
+//! *dimensional variables* — values that represent an entire set of
+//! possibilities. The macro rewrites sequential-looking code into an
+//! [Ironbeam](https://github.com/nhubbard/ironbeam) pipeline.
+//!
+//! - [`mvar_entry`]: top-level entry — non-dimensional I/O; begins and runs the
+//!   pipeline on each call.
+//! - [`mvar_generator`]: builds a dimensional value from non-dimensional inputs
+//!   (e.g. [`range`]); definable by any crate.
+//! - [`mvar`]: pipeline body retained for type-checking; run via [`bind`].
 
-pub use mvar_macros::{bind, mvar, mvar_fn};
+// `#[mvar]`, `#[mvar_entry]`, and `#[mvar_generator]` expand to code that
+// references this crate via absolute `::mvar::...` paths, so that the same
+// expansion works no matter which crate the annotated function lives in.
+// This crate's own `stdlib` module uses these macros too, so it needs to be
+// able to resolve `::mvar` as itself.
+extern crate self as mvar;
+
+pub use ironbeam::{Element, PCollection, Pipeline};
+pub use mvar_macros::{bind, mvar, mvar_entry, mvar_fn, mvar_generator};
 
 pub mod registry;
 pub mod stdlib;
@@ -23,11 +38,22 @@ pub enum ExecutionMode {
 
 /// Context for building and running mvar pipelines.
 ///
-/// Holds the Ironbeam `Pipeline` that `#[mvar]` functions compile into.
-#[derive(Debug, Default)]
+/// Holds the Ironbeam `Pipeline` that `#[mvar_entry]` / `#[mvar]` functions
+/// compile into, and that `#[mvar_generator]` producers attach source nodes to.
+#[derive(Default)]
 pub struct MvarCtx {
     mode: ExecutionMode,
     function_name: std::cell::Cell<Option<&'static str>>,
+    pipeline: std::cell::RefCell<Pipeline>,
+}
+
+impl std::fmt::Debug for MvarCtx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MvarCtx")
+            .field("mode", &self.mode)
+            .field("function_name", &self.function_name.get())
+            .finish_non_exhaustive()
+    }
 }
 
 impl MvarCtx {
@@ -49,17 +75,29 @@ impl MvarCtx {
         self.mode
     }
 
-    /// Returns the registry name of the `#[mvar]` entry function currently
-    /// executing, if any.
+/// Returns the Ironbeam `Pipeline` that `#[mvar_entry]` / `#[mvar]` and
+/// `#[mvar_generator]` code attaches nodes to.
     ///
-    /// Set by generated `mvar_impl` wrappers at pipeline entry.
+    /// `Pipeline` is a cheap `Arc`-backed handle, so clones share the same
+    /// underlying graph.
+    pub fn pipeline(&self) -> Pipeline {
+        self.pipeline.borrow().clone()
+    }
+
+/// Returns the registry name of the `#[mvar_entry]` / `#[mvar]` function
+/// currently executing, if any.
+///
+/// Set by generated `mvar_impl` wrappers at pipeline entry.
     pub fn function_name(&self) -> Option<&'static str> {
         self.function_name.get()
     }
 
-    /// Records the active entry function for this context.
+    /// Records the active entry function for this context and resets the
+    /// pipeline graph, so repeated calls through the same `MvarCtx` don't
+    /// accumulate unrelated nodes.
     pub fn enter_function(ctx: &Self, name: &'static str) {
         ctx.function_name.set(Some(name));
+        *ctx.pipeline.borrow_mut() = Pipeline::default();
     }
 
     /// Clears the active entry function name.
@@ -68,13 +106,32 @@ impl MvarCtx {
     }
 
     /// Collects an Ironbeam `PCollection` using the configured execution mode.
-    pub fn collect<T>(&self, coll: ironbeam::PCollection<T>) -> anyhow::Result<Vec<T>>
+    pub fn collect<T>(&self, coll: PCollection<T>) -> anyhow::Result<Vec<T>>
     where
-        T: ironbeam::Element + Send + Sync + 'static,
+        T: Element + Send + Sync + 'static,
     {
         match self.execution_mode() {
             ExecutionMode::Sequential => coll.collect_seq(),
             ExecutionMode::Parallel => coll.collect_par(None, None),
         }
     }
+}
+
+/// Builds a `PCollection<T>` source from an in-memory iterator, attached to
+/// `ctx`'s pipeline.
+///
+/// This is the standard building block for `#[mvar_generator]` producers:
+///
+/// ```ignore
+/// #[mvar_generator]
+/// fn range(ctx: &MvarCtx, min: i64, max: i64) -> PCollection<i64> {
+///     source(ctx, min..max)
+/// }
+/// ```
+pub fn source<T, I>(ctx: &MvarCtx, iter: I) -> PCollection<T>
+where
+    T: Element,
+    I: IntoIterator<Item = T>,
+{
+    ironbeam::from_iter(&ctx.pipeline(), iter)
 }

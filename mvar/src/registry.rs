@@ -1,19 +1,25 @@
 //! Link-time registry of mvar functions and producers.
+//!
+//! Every `#[mvar_entry]` / `#[mvar]` function and every `#[mvar_generator]`
+//! producer registers itself here the first time it runs, via a `LazyLock`
+//! hook emitted by the macro. This lets `mvar` (and user code) introspect and
+//! validate what's linked into the binary without needing a compile-time
+//! list of known generators — any crate can define new ones.
 
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
-/// A registered `#[mvar]` entry function.
+/// A registered `#[mvar_entry]` / `#[mvar]` function.
 #[derive(Clone, Copy, Debug)]
 pub struct FunctionEntry {
     /// Fully-qualified registry key, e.g. `wordcount::top_word`.
     pub name: &'static str,
 }
 
-/// A registered generated producer.
+/// A registered `#[mvar_generator]` producer.
 #[derive(Clone, Copy, Debug)]
 pub struct ProducerEntry {
-    /// Fully-qualified registry key, e.g. `wordcount::__mvar_top_word::word_adapter`.
+    /// Fully-qualified registry key, e.g. `mvar::stdlib::range`.
     pub name: &'static str,
 }
 
@@ -108,7 +114,17 @@ pub fn expect_function(name: &str) {
     if get_function(name).is_none() {
         panic!(
             "bind!: no registered mvar function {name:?}. \
-             Ensure the function is annotated with #[mvar] and this crate was linked."
+             Ensure the function is annotated with #[mvar_entry] or #[mvar] and this crate was linked."
+        );
+    }
+}
+
+/// Asserts that a producer is registered; panics with a helpful message if not.
+pub fn expect_producer(name: &str) {
+    if get_producer(name).is_none() {
+        panic!(
+            "no registered mvar generator {name:?}. \
+             Ensure the function is annotated with #[mvar_generator] and this crate was linked."
         );
     }
 }

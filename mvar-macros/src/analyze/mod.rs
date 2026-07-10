@@ -1,6 +1,6 @@
 mod program;
 
-pub use program::{Constructor, Dimension, MvarProgram, Singleton};
+pub use program::{Dimension, MvarProgram, Singleton};
 
 use syn::{
     BinOp, Block, Expr, ItemFn, Pat, Stmt,
@@ -148,20 +148,21 @@ fn parse_dimension(name: &syn::Ident, expr: &Expr) -> Result<Dimension, String> 
         return Err("dimensional binding must be a function call".to_string());
     };
 
-    if !callee_is(expr, "range") {
-        return Err("only range(ctx, min, max) is supported as a dimensional constructor".to_string());
-    }
+    let Expr::Path(callee_path) = call.func.as_ref() else {
+        return Err(
+            "dimensional constructor must be called via a plain path, e.g. `range(ctx, ...)`"
+                .to_string(),
+        );
+    };
 
-    if call.args.len() != 3 {
-        return Err("range(ctx, min, max) requires exactly three arguments".to_string());
+    if call.args.is_empty() {
+        return Err("dimensional constructor must take ctx as its first argument".to_string());
     }
 
     Ok(Dimension {
         name: name.clone(),
-        constructor: Constructor::Range {
-            min: call.args[1].clone(),
-            max: call.args[2].clone(),
-        },
+        callee: callee_path.path.clone(),
+        args: call.args.clone(),
     })
 }
 

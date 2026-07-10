@@ -15,19 +15,12 @@ fn main() {
     let ctx = MvarCtx::new();
     let filename = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/wordcount.rs");
 
-    match top_word(&ctx, filename) {
-        Ok((word, count)) => {
-            println!("most common word = {word:?}, count = {count}");
-        }
-        Err(e) => {
-            eprintln!("error: {e}");
-            std::process::exit(1);
-        }
-    }
+    let (word, count) = top_word(&ctx, filename);
+    println!("most common word = {word:?}, count = {count}");
 }
 
-fn top_word(ctx: &MvarCtx, filename: &str) -> Result<(String, i32), std::io::Error> {
-    let line = read_lines(ctx, filename)?;
+fn top_word(ctx: &MvarCtx, filename: &str) -> (String, i32) {
+    let line = read_lines(ctx, filename);
     let word = from_seq(ctx, line.split(' ').map(str::to_string));
     let word = to_lower(word);
 
@@ -48,7 +41,7 @@ fn top_word(ctx: &MvarCtx, filename: &str) -> Result<(String, i32), std::io::Err
         best_count = count;
     }
 
-    Ok((best, best_count))
+    (best, best_count)
 }
 
 fn to_lower(word: String) -> String {

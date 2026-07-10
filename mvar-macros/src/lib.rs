@@ -1,9 +1,14 @@
 //! Proc macros for the mvar dimensional programming model.
 //!
-//! - [`mvar`] rewrites an annotated function into an Ironbeam pipeline.
-//! - [`mvar_fn`] marks a function as a dimensional constructor callable with
-//!   `MvarCtx` as its first argument.
-//! - [`bind`] resolves a registered `#[mvar]` function to its generated wrapper.
+//! - [`mvar_entry`] annotates a pipeline entry function: non-dimensional I/O,
+//!   begins the Ironbeam pipeline, and runs it before returning.
+//! - [`mvar`] rewrites an annotated function into an Ironbeam pipeline
+//!   (callable via [`bind`]).
+//! - [`mvar_generator`] turns a producer function returning `PCollection<T>`
+//!   into a dimensional constructor usable inside `#[mvar]` / `#[mvar_entry]`
+//!   functions.
+//! - [`bind`] resolves a registered `#[mvar]` / `#[mvar_entry]` function to its
+//!   generated wrapper.
 
 mod bind;
 mod analyze;
@@ -14,36 +19,94 @@ mod synthesize;
 use proc_macro::TokenStream;
 use syn::{parse_macro_input, ItemFn};
 
-use expand::expand_mvar;
+use expand::{expand_entry, expand_generator, expand_mvar};
+
+/// Annotates a pipeline **entry** function.
+///
+/// An entry function:
+/// - takes `&MvarCtx` as its first parameter;
+/// - must not take or return dimensional (`PCollection<_>`) values;
+/// - begins a fresh Ironbeam pipeline on each call and runs it before returning;
+/// - may use generators (`#[mvar_generator]`) and other mvar operations in its body.
+///
+/// Unlike [`mvar`], callers invoke the annotated function directly — no
+/// [`bind`] is required (though `bind!` still works).
+///
+/// ```ignore
+/// #[mvar_entry]
+/// fn sum(ctx: &MvarCtx, min: i64, max: i64) -> i64 {
+///     let i = range(ctx, min, max);
+///     let mut total = singleton(0);
+///     total += i;
+///     total
+/// }
+///
+/// let total = sum(&ctx, 1, 11); // runs the pipeline
+/// ```
+#[proc_macro_attribute]
+pub fn mvar_entry(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as ItemFn);
+    TokenStream::from(expand_entry(input))
+}
 
 /// Rewrites an annotated function into an Ironbeam pipeline graph.
 ///
 /// The function must take `MvarCtx` as its first parameter.
-/// `let` bindings whose RHS is a call to a `#[mvar_fn]` with `ctx` as the first
-/// argument are treated as dimensional variables.
+/// `let` bindings whose RHS is a call to a `#[mvar_generator]` function with
+/// `ctx` as the first argument are treated as dimensional variables.
+///
+/// Prefer [`mvar_entry`] for top-level programs that should run the pipeline
+/// when called directly. Use [`mvar`] when you want the original body retained
+/// for type-checking and the pipeline wrapper accessed via [`bind`].
 #[proc_macro_attribute]
 pub fn mvar(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as ItemFn);
     TokenStream::from(expand_mvar(input))
 }
 
-/// Marks a function as an mvar dimensional constructor.
+/// Marks a function as an mvar dimensional constructor ("generator").
 ///
-/// Such functions are recognized at call sites inside `#[mvar]` functions when
-/// `ctx` is passed as the first argument.
+/// The annotated function must take `&MvarCtx` as its first parameter and
+/// return `PCollection<T>`, e.g.:
+///
+/// ```ignore
+/// #[mvar_generator]
+/// fn range(ctx: &MvarCtx, min: i64, max: i64) -> PCollection<i64> {
+///     source(ctx, min..max)
+/// }
+/// ```
+///
+/// The macro produces two public items named `range`: a scalar surface
+/// function (`fn range(ctx, min, max) -> i64`, in the value namespace) used
+/// to type-check call sites, and a producer carrier (an empty `enum range`,
+/// in the type namespace) whose `range::produce(...)` associated function
+/// returns the real `PCollection<i64>` and is what `#[mvar]` synthesis
+/// calls. Any crate can define new generators this way without modifying
+/// `mvar` itself.
+#[proc_macro_attribute]
+pub fn mvar_generator(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as ItemFn);
+    TokenStream::from(expand_generator(input))
+}
+
+/// Deprecated alias for [`mvar_generator`].
+#[deprecated(note = "use #[mvar_generator] instead")]
 #[proc_macro_attribute]
 pub fn mvar_fn(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as ItemFn);
-    TokenStream::from(quote::quote! { #input })
+    TokenStream::from(expand_generator(input))
 }
 
-/// Binds an `#[mvar]` function to its generated pipeline wrapper.
+/// Binds an `#[mvar]` or `#[mvar_entry]` function to its generated pipeline wrapper.
+///
+/// For [`mvar_entry`] functions this is optional — calling the annotated
+/// function directly already runs the pipeline.
 ///
 /// # Example
 ///
 /// ```ignore
 /// let top_word = bind!(top_word);
-/// top_word(&ctx, filename)?;
+/// top_word(&ctx, filename);
 /// ```
 #[proc_macro]
 pub fn bind(input: TokenStream) -> TokenStream {

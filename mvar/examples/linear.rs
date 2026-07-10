@@ -1,13 +1,12 @@
-use mvar::{bind, mvar, range, singleton, MvarCtx};
+use mvar::{mvar_entry, range, singleton, MvarCtx};
 
 fn main() {
-    let sum = bind!(sum);
     let ctx = MvarCtx::new();
     let total = sum(&ctx, 1, 11);
     println!("sum = {total}");
 }
 
-#[mvar]
+#[mvar_entry]
 fn sum(ctx: &MvarCtx, min: i64, max: i64) -> i64 {
     let i = range(ctx, min, max);
     let mut total = singleton(0);

@@ -11,6 +11,11 @@ tasks:
     cmds:
       - cargo test
 
+  clean:
+    desc: Clean the project
+    cmds:
+      - cargo clean
+
   wordcount:
     desc: Run the wordcount example
     cmds:

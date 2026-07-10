@@ -1,4 +1,5 @@
-use crate::analyze::{Constructor, MvarProgram};
+use crate::analyze::MvarProgram;
+use crate::naming::producer_path;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::Signature;
@@ -9,12 +10,13 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature) -> TokenStream {
     let singleton_name = &program.singleton.name;
     let return_ident = &program.return_ident;
 
-    let Constructor::Range { min, max } = &program.dimension.constructor;
+    let producer_callee = producer_path(&program.dimension.callee);
+    let producer_args = &program.dimension.args;
 
     let filter_tokens = if let Some(predicate) = &program.filter {
         quote! {
-            let __dim = __dim.filter(|__val: &i64| {
-                let #dim_name = *__val;
+            let __dim = __dim.filter(|__val| {
+                let #dim_name = ::core::clone::Clone::clone(__val);
                 #predicate
             });
         }
@@ -30,12 +32,14 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature) -> TokenStream {
 
     quote! {
         {
-            let p = ::ironbeam::Pipeline::default();
-            let __dim = ::ironbeam::from_vec(&p, (#min..#max).collect::<::std::vec::Vec<i64>>());
+            let __dim = #producer_callee(#producer_args);
             #filter_tokens
             let __out = __dim.sum_globally();
             let __vec = #ctx_name.collect(__out).expect("mvar pipeline failed");
-            let #singleton_name = __vec[0];
+            let #singleton_name = __vec
+                .into_iter()
+                .next()
+                .expect("mvar pipeline produced no elements");
             #return_tokens
         }
     }
