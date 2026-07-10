@@ -25,6 +25,7 @@ use expand::{expand_entry, expand_generator, expand_mvar};
 ///
 /// An entry function:
 /// - takes `&MvarCtx` as its first parameter;
+/// - must return `Result<T, E>` (pipeline failures are propagated with `?`);
 /// - must not take or return dimensional (`PCollection<_>`) values;
 /// - begins a fresh Ironbeam pipeline on each call and runs it before returning;
 /// - may use generators (`#[mvar_generator]`) and other mvar operations in its body.
@@ -34,14 +35,14 @@ use expand::{expand_entry, expand_generator, expand_mvar};
 ///
 /// ```ignore
 /// #[mvar_entry]
-/// fn sum(ctx: &MvarCtx, min: i64, max: i64) -> i64 {
+/// fn sum(ctx: &MvarCtx, min: i64, max: i64) -> anyhow::Result<i64> {
 ///     let i = range(ctx, min, max);
 ///     let mut total = singleton(0);
 ///     total += i;
-///     total
+///     Ok(total)
 /// }
 ///
-/// let total = sum(&ctx, 1, 11); // runs the pipeline
+/// let total = sum(&ctx, 1, 11)?; // runs the pipeline
 /// ```
 #[proc_macro_attribute]
 pub fn mvar_entry(_attr: TokenStream, item: TokenStream) -> TokenStream {

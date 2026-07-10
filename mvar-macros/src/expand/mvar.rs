@@ -13,7 +13,7 @@ pub fn expand_mvar(input: ItemFn) -> TokenStream {
     let fn_block = &input.block;
 
     let impl_body = match analyze(&input) {
-        Ok(program) => synthesize(&input, &program),
+        Ok(program) => synthesize(&input, &program, false),
         Err(message) => compile_error(&message),
     };
 

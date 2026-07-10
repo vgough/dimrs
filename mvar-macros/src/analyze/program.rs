@@ -5,14 +5,28 @@ use syn::punctuated::Punctuated;
 use syn::token::Comma;
 use syn::{Expr, Ident, Path};
 
-/// Analyzed mvar program for the supported linear-sum subset.
+/// Analyzed mvar program.
 pub struct MvarProgram {
     pub ctx_name: Ident,
     pub dimension: Dimension,
-    pub singleton: Singleton,
-    pub filter: Option<Expr>,
-    pub sum_expr: Expr,
-    pub return_ident: Ident,
+    pub kind: ProgramKind,
+}
+
+/// Supported program shapes.
+pub enum ProgramKind {
+    /// Reduce a dimension into a singleton via `+=` (optional `if` filter).
+    Sum {
+        singleton: Singleton,
+        filter: Option<Expr>,
+        sum_expr: Expr,
+        return_ident: Ident,
+    },
+    /// Run side-effect statements once per dimensional value, then return a
+    /// non-dimensional result (e.g. `Ok(())`).
+    Foreach {
+        effects: Vec<Expr>,
+        return_expr: Expr,
+    },
 }
 
 /// A dimensional binding, e.g. `let i = range(ctx, min, max);`.

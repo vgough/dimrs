@@ -5,8 +5,8 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::ItemFn;
 
-pub fn synthesize(input: &ItemFn, program: &MvarProgram) -> TokenStream {
-    ironbeam::synthesize(program, &input.sig)
+pub fn synthesize(input: &ItemFn, program: &MvarProgram, fallible: bool) -> TokenStream {
+    ironbeam::synthesize(program, &input.sig, fallible)
 }
 
 pub fn compile_error(message: &str) -> TokenStream {

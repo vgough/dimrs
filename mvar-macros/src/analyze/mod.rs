@@ -1,12 +1,10 @@
 mod program;
 
-pub use program::{Dimension, MvarProgram, Singleton};
+pub use program::{Dimension, MvarProgram, ProgramKind, Singleton};
 
-use syn::{
-    BinOp, Block, Expr, ItemFn, Pat, Stmt,
-};
+use syn::{BinOp, Block, Expr, ItemFn, Pat, Stmt};
 
-/// Analyzes an `#[mvar]` function body into a supported-program IR.
+/// Analyzes an `#[mvar]` / `#[mvar_entry]` function body into a supported-program IR.
 pub fn analyze(input: &ItemFn) -> Result<MvarProgram, String> {
     let ctx_name = extract_ctx_param(&input.sig)?;
     analyze_block(&ctx_name, &input.block)
@@ -36,6 +34,7 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
     let mut singleton = None;
     let mut filter = None;
     let mut sum_expr = None;
+    let mut effects = Vec::new();
 
     for stmt in body_stmts {
         match stmt {
@@ -58,20 +57,41 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                     if dimension.is_some() {
                         return Err("only one dimensional binding is supported".to_string());
                     }
+                    if singleton.is_some() || sum_expr.is_some() || !effects.is_empty() {
+                        return Err(
+                            "dimensional binding must appear before other mvar statements"
+                                .to_string(),
+                        );
+                    }
                     dimension = Some(parse_dimension(&pat.ident, &init.expr)?);
                 } else if callee_is(&init.expr, "singleton") {
+                    if !effects.is_empty() {
+                        return Err(
+                            "cannot mix foreach side-effects with singleton reduction".to_string(),
+                        );
+                    }
                     if singleton.is_some() {
                         return Err("only one singleton binding is supported".to_string());
                     }
                     singleton = Some(parse_singleton(&pat.ident, &init.expr)?);
                 } else {
                     return Err(format!(
-                        "unsupported let binding `{}`: expected range(ctx, ...) or singleton(...)",
+                        "unsupported let binding `{}`: expected a generator(ctx, ...) or singleton(...)",
                         pat.ident
                     ));
                 }
             }
             Stmt::Expr(Expr::If(if_expr), _) => {
+                if singleton.is_none() {
+                    return Err(
+                        "if-guards are only supported with singleton reduction".to_string(),
+                    );
+                }
+                if !effects.is_empty() {
+                    return Err(
+                        "cannot mix foreach side-effects with singleton reduction".to_string(),
+                    );
+                }
                 if filter.is_some() {
                     return Err("only one if-guard is supported".to_string());
                 }
@@ -79,53 +99,102 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                 sum_expr = Some(parse_assign_add_from_block(&if_expr.then_branch)?);
             }
             Stmt::Expr(expr, _) => {
-                if sum_expr.is_none() {
-                    sum_expr = Some(parse_assign_add(expr)?);
+                if singleton.is_some() || filter.is_some() || sum_expr.is_some() {
+                    if sum_expr.is_none() {
+                        sum_expr = Some(parse_assign_add(expr)?);
+                    } else {
+                        return Err("unsupported statement in mvar function body".to_string());
+                    }
+                } else if matches!(expr, Expr::Binary(bin) if matches!(bin.op, BinOp::AddAssign(_)))
+                {
+                    return Err(
+                        "+= accumulation requires a singleton(...) binding".to_string(),
+                    );
                 } else {
-                    return Err("unsupported statement in mvar function body".to_string());
+                    effects.push((*expr).clone());
                 }
+            }
+            Stmt::Macro(mac) => {
+                if singleton.is_some() || filter.is_some() || sum_expr.is_some() {
+                    return Err(
+                        "cannot mix foreach side-effects with singleton reduction".to_string(),
+                    );
+                }
+                // Re-wrap as an expression so synthesis can emit `#effect;` uniformly.
+                effects.push(Expr::Macro(syn::ExprMacro {
+                    attrs: mac.attrs.clone(),
+                    mac: mac.mac.clone(),
+                }));
             }
             _ => return Err("unsupported statement in mvar function body".to_string()),
         }
     }
 
     let dimension = dimension.ok_or_else(|| {
-        "mvar function must declare exactly one dimensional binding via range(ctx, ...)".to_string()
-    })?;
-    let singleton = singleton.ok_or_else(|| {
-        "mvar function must declare exactly one singleton binding via singleton(...)".to_string()
+        "mvar function must declare exactly one dimensional binding via a generator(ctx, ...)"
+            .to_string()
     })?;
 
-    let return_ident = parse_return_ident(&return_expr)?;
-    if return_ident != singleton.name {
-        return Err("mvar function must return the singleton binding".to_string());
-    }
-
-    if filter.is_some() {
-        if !expr_references_ident(filter.as_ref().unwrap(), &dimension.name) {
-            return Err("if-guard must reference the dimensional binding".to_string());
+    let kind = if let Some(singleton) = singleton {
+        if !effects.is_empty() {
+            return Err("cannot mix foreach side-effects with singleton reduction".to_string());
         }
-    }
 
-    let sum_expr = sum_expr.unwrap_or_else(|| {
-        Expr::Path(syn::ExprPath {
-            attrs: Vec::new(),
-            qself: None,
-            path: syn::Path::from(dimension.name.clone()),
-        })
-    });
+        let return_ident = parse_return_ident(&return_expr)?;
+        if return_ident != singleton.name {
+            return Err(
+                "mvar function must return the singleton binding (or Ok(<singleton>))".to_string(),
+            );
+        }
 
-    if !expr_references_ident(&sum_expr, &dimension.name) {
-        return Err("singleton accumulation must reference the dimensional binding".to_string());
-    }
+        if let Some(pred) = &filter {
+            if !expr_references_ident(pred, &dimension.name) {
+                return Err("if-guard must reference the dimensional binding".to_string());
+            }
+        }
+
+        let sum_expr = sum_expr.unwrap_or_else(|| {
+            Expr::Path(syn::ExprPath {
+                attrs: Vec::new(),
+                qself: None,
+                path: syn::Path::from(dimension.name.clone()),
+            })
+        });
+
+        if !expr_references_ident(&sum_expr, &dimension.name) {
+            return Err("singleton accumulation must reference the dimensional binding".to_string());
+        }
+
+        ProgramKind::Sum {
+            singleton,
+            filter,
+            sum_expr,
+            return_ident,
+        }
+    } else {
+        if effects.is_empty() {
+            return Err(
+                "foreach-style mvar function must contain at least one statement using the dimensional binding"
+                    .to_string(),
+            );
+        }
+        for effect in &effects {
+            if !expr_references_ident(effect, &dimension.name) {
+                return Err(
+                    "foreach side-effect must reference the dimensional binding".to_string(),
+                );
+            }
+        }
+        ProgramKind::Foreach {
+            effects,
+            return_expr,
+        }
+    };
 
     Ok(MvarProgram {
         ctx_name: ctx_name.clone(),
         dimension,
-        singleton,
-        filter,
-        sum_expr,
-        return_ident,
+        kind,
     })
 }
 
@@ -139,7 +208,9 @@ fn split_tail_return(stmts: &[Stmt]) -> Result<(Vec<&Stmt>, Expr), String> {
             let body = stmts[..stmts.len() - 1].iter().collect();
             Ok((body, (*expr).clone()))
         }
-        _ => Err("mvar function must end with a return expression (no trailing semicolon)".to_string()),
+        _ => Err(
+            "mvar function must end with a return expression (no trailing semicolon)".to_string(),
+        ),
     }
 }
 
@@ -205,15 +276,32 @@ fn parse_assign_add(expr: &Expr) -> Result<Expr, String> {
 }
 
 fn parse_return_ident(expr: &Expr) -> Result<syn::Ident, String> {
-    let Expr::Path(path) = expr else {
-        return Err("mvar function must return a simple identifier".to_string());
-    };
+    match expr {
+        Expr::Path(path) => {
+            let Some(segment) = path.path.get_ident() else {
+                return Err(
+                    "mvar function must return a simple identifier (or Ok(<ident>))".to_string(),
+                );
+            };
+            Ok(segment.clone())
+        }
+        // `Ok(total)` — required by `#[mvar_entry]` Result returns.
+        Expr::Call(call) if callee_is_ok(&call.func) && call.args.len() == 1 => {
+            parse_return_ident(&call.args[0])
+        }
+        _ => Err("mvar function must return a simple identifier (or Ok(<ident>))".to_string()),
+    }
+}
 
-    let Some(segment) = path.path.get_ident() else {
-        return Err("mvar function must return a simple identifier".to_string());
-    };
-
-    Ok(segment.clone())
+fn callee_is_ok(func: &Expr) -> bool {
+    match func {
+        Expr::Path(path) => path
+            .path
+            .segments
+            .last()
+            .is_some_and(|seg| seg.ident == "Ok"),
+        _ => false,
+    }
 }
 
 fn is_ctx_first_call(expr: &Expr, ctx_name: &syn::Ident) -> bool {
@@ -254,6 +342,80 @@ fn expr_references_ident(expr: &Expr, ident: &syn::Ident) -> bool {
         Expr::Unary(unary) => expr_references_ident(&unary.expr, ident),
         Expr::Paren(paren) => expr_references_ident(&paren.expr, ident),
         Expr::Group(group) => expr_references_ident(&group.expr, ident),
-        _ => false,
+        Expr::Macro(mac) => tokens_reference_ident(&mac.mac.tokens, ident),
+        Expr::Call(call) => {
+            expr_references_ident(&call.func, ident)
+                || call.args.iter().any(|arg| expr_references_ident(arg, ident))
+        }
+        Expr::MethodCall(call) => {
+            expr_references_ident(&call.receiver, ident)
+                || call.args.iter().any(|arg| expr_references_ident(arg, ident))
+        }
+        Expr::Field(field) => expr_references_ident(&field.base, ident),
+        Expr::Index(index) => {
+            expr_references_ident(&index.expr, ident)
+                || expr_references_ident(&index.index, ident)
+        }
+        Expr::Reference(r) => expr_references_ident(&r.expr, ident),
+        Expr::Try(t) => expr_references_ident(&t.expr, ident),
+        Expr::Await(a) => expr_references_ident(&a.base, ident),
+        Expr::Cast(c) => expr_references_ident(&c.expr, ident),
+        Expr::Tuple(t) => t.elems.iter().any(|e| expr_references_ident(e, ident)),
+        Expr::Array(a) => a.elems.iter().any(|e| expr_references_ident(e, ident)),
+        Expr::Repeat(r) => {
+            expr_references_ident(&r.expr, ident) || expr_references_ident(&r.len, ident)
+        }
+        Expr::Assign(a) => {
+            expr_references_ident(&a.left, ident) || expr_references_ident(&a.right, ident)
+        }
+        Expr::Range(r) => {
+            r.start
+                .as_ref()
+                .is_some_and(|e| expr_references_ident(e, ident))
+                || r.end
+                    .as_ref()
+                    .is_some_and(|e| expr_references_ident(e, ident))
+        }
+        Expr::If(i) => {
+            expr_references_ident(&i.cond, ident)
+                || block_references_ident(&i.then_branch, ident)
+                || i.else_branch
+                    .as_ref()
+                    .is_some_and(|(_, e)| expr_references_ident(e, ident))
+        }
+        Expr::Block(b) => block_references_ident(&b.block, ident),
+        Expr::Lit(_) => false,
+        _ => {
+            // Conservative: treat unrecognized expression forms as referencing
+            // the dimension so we don't reject valid side-effects.
+            true
+        }
     }
+}
+
+fn block_references_ident(block: &Block, ident: &syn::Ident) -> bool {
+    block.stmts.iter().any(|stmt| match stmt {
+        Stmt::Expr(expr, _) => expr_references_ident(expr, ident),
+        Stmt::Local(local) => local
+            .init
+            .as_ref()
+            .is_some_and(|init| expr_references_ident(&init.expr, ident)),
+        Stmt::Macro(mac) => tokens_reference_ident(&mac.mac.tokens, ident),
+        _ => false,
+    })
+}
+
+fn tokens_reference_ident(tokens: &proc_macro2::TokenStream, ident: &syn::Ident) -> bool {
+    tokens.clone().into_iter().any(|tree| match tree {
+        proc_macro2::TokenTree::Ident(id) => &id == ident,
+        proc_macro2::TokenTree::Group(group) => tokens_reference_ident(&group.stream(), ident),
+        proc_macro2::TokenTree::Literal(lit) => {
+            // Format-arg capture embeds the name inside the string, e.g. `"i = {i}"`.
+            let text = lit.to_string();
+            let plain = format!("{{{ident}}}");
+            let with_fmt = format!("{{{ident}:");
+            text.contains(&plain) || text.contains(&with_fmt)
+        }
+        _ => false,
+    })
 }

@@ -1,15 +1,27 @@
 use mvar::{mvar_entry, range, singleton, MvarCtx};
 
-fn main() {
+fn main() -> anyhow::Result<()> {
     let ctx = MvarCtx::new();
-    let total = sum(&ctx, 1, 11);
+
+    printall(&ctx, 1, 10)?;
+    println!("--------------------------------");
+
+    let total = sum(&ctx, 1, 11)?;
     println!("sum = {total}");
+    Ok(())
 }
 
 #[mvar_entry]
-fn sum(ctx: &MvarCtx, min: i64, max: i64) -> i64 {
+fn sum(ctx: &MvarCtx, min: i64, max: i64) -> anyhow::Result<i64> {
     let i = range(ctx, min, max);
     let mut total = singleton(0);
     total += i;
-    total
+    Ok(total)
+}
+
+#[mvar_entry]
+fn printall(ctx: &MvarCtx, min: i64, max: i64) -> anyhow::Result<()> {
+    let i = range(ctx, min, max);
+    println!("i = {i}");
+    Ok(())
 }

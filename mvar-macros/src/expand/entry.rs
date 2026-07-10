@@ -11,7 +11,8 @@ use syn::{FnArg, GenericArgument, Ident, ItemFn, Pat, PathArguments, ReturnType,
 /// pipeline (via `enter_function`) and runs it before returning. Callers invoke
 /// the annotated function directly — `bind!` is optional.
 ///
-/// Entry functions must take `&MvarCtx` first and must not accept or return
+/// Entry functions must take `&MvarCtx` first, return `Result<T, E>` (pipeline
+/// failures are propagated with `?`), and must not accept or return
 /// `PCollection<_>` (dimensional) values.
 pub fn expand_entry(input: ItemFn) -> TokenStream {
     match try_expand_entry(input) {
@@ -22,6 +23,7 @@ pub fn expand_entry(input: ItemFn) -> TokenStream {
 
 fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
     check_ctx_param(&input.sig)?;
+    check_result_return(&input.sig)?;
     check_no_dimensional_io(&input.sig)?;
 
     let fn_ident = &input.sig.ident;
@@ -31,7 +33,7 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
     let fn_block = &input.block;
 
     let impl_body = match analyze(&input) {
-        Ok(program) => synthesize(&input, &program),
+        Ok(program) => synthesize(&input, &program, true),
         Err(message) => compile_error(&message),
     };
 
@@ -111,6 +113,33 @@ fn check_ctx_param(sig: &syn::Signature) -> Result<(), String> {
     }
 }
 
+fn check_result_return(sig: &syn::Signature) -> Result<(), String> {
+    let ReturnType::Type(_, ty) = &sig.output else {
+        return Err(
+            "mvar entry must return Result<T, E> (pipeline execution can fail)".to_string(),
+        );
+    };
+
+    if !type_is_result(ty.as_ref()) {
+        return Err(
+            "mvar entry must return Result<T, E> (pipeline execution can fail)".to_string(),
+        );
+    }
+
+    Ok(())
+}
+
+fn type_is_result(ty: &Type) -> bool {
+    let Type::Path(type_path) = ty else {
+        return false;
+    };
+    type_path
+        .path
+        .segments
+        .last()
+        .is_some_and(|seg| seg.ident == "Result")
+}
+
 fn check_no_dimensional_io(sig: &syn::Signature) -> Result<(), String> {
     for arg in &sig.inputs {
         let FnArg::Typed(pat_type) = arg else {
@@ -126,6 +155,25 @@ fn check_no_dimensional_io(sig: &syn::Signature) -> Result<(), String> {
     }
 
     if let ReturnType::Type(_, ty) = &sig.output {
+        // Result<PCollection<_>, _> is still dimensional output.
+        if let Type::Path(type_path) = ty.as_ref() {
+            if let Some(seg) = type_path.path.segments.last() {
+                if seg.ident == "Result" {
+                    if let PathArguments::AngleBracketed(args) = &seg.arguments {
+                        if let Some(GenericArgument::Type(ok_ty)) = args.args.first() {
+                            if type_contains_pcollection(ok_ty) {
+                                return Err(
+                                    "mvar entry cannot produce dimensional outputs (PCollection<_>); \
+                                     reduce to a scalar before returning"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+        }
         if type_contains_pcollection(ty.as_ref()) {
             return Err(
                 "mvar entry cannot produce dimensional outputs (PCollection<_>); \

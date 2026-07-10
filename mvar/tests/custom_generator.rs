@@ -11,35 +11,35 @@ fn evens(ctx: &MvarCtx, min: i64, max: i64) -> PCollection<i64> {
 }
 
 #[mvar_entry]
-fn sum_evens(ctx: &MvarCtx, min: i64, max: i64) -> i64 {
+fn sum_evens(ctx: &MvarCtx, min: i64, max: i64) -> anyhow::Result<i64> {
     let i = evens(ctx, min, max);
     let mut total = singleton(0);
     total += i;
-    total
+    Ok(total)
 }
 
 #[test]
 fn custom_generator_drives_an_mvar_pipeline() {
     let ctx = MvarCtx::new();
     // 0 + 2 + 4 + 6 + 8 = 20
-    assert_eq!(sum_evens(&ctx, 0, 10), 20);
+    assert_eq!(sum_evens(&ctx, 0, 10).unwrap(), 20);
 }
 
 #[mvar_entry]
-fn sum_large_evens(ctx: &MvarCtx, min: i64, max: i64) -> i64 {
+fn sum_large_evens(ctx: &MvarCtx, min: i64, max: i64) -> anyhow::Result<i64> {
     let i = evens(ctx, min, max);
     let mut total = singleton(0);
     if i > 4 {
         total += i;
     }
-    total
+    Ok(total)
 }
 
 #[test]
 fn custom_generator_supports_a_filter_guard() {
     let ctx = MvarCtx::new();
     // 6 + 8 = 14
-    assert_eq!(sum_large_evens(&ctx, 0, 10), 14);
+    assert_eq!(sum_large_evens(&ctx, 0, 10).unwrap(), 14);
 }
 
 #[test]
