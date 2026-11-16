@@ -1,25 +1,25 @@
 //! Word-count example, equivalent to the Go `mvar/examples/wordcount` program.
 //!
 //! Counts words across all lines of a file, groups by lowercase word, and
-//! returns the most frequent word and its count. The body of [`top_word`] is
-//! written as sequential mvar code; full `#[mvar]` expansion is not yet
-//! supported for multi-dimensional programs like this one.
+//! returns the most frequent word and its count.
 //!
 //! ```bash
 //! cargo run --example wordcount
 //! ```
 
-use mvar::{from_seq, read_lines, scoped, singleton, MvarCtx};
+use mvar::{from_seq, mvar_entry, read_lines, scoped, singleton, MvarCtx};
 
-fn main() {
+fn main() -> anyhow::Result<()> {
     let ctx = MvarCtx::new();
     let filename = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/wordcount.rs");
 
-    let (word, count) = top_word(&ctx, filename);
+    let (word, count) = top_word(&ctx, filename)?;
     println!("most common word = {word:?}, count = {count}");
+    Ok(())
 }
 
-fn top_word(ctx: &MvarCtx, filename: &str) -> (String, i32) {
+#[mvar_entry]
+fn top_word(ctx: &MvarCtx, filename: &str) -> anyhow::Result<(String, i32)> {
     let line = read_lines(ctx, filename);
     let word = from_seq(ctx, line.split(' ').map(str::to_string));
     let word = to_lower(word);
@@ -41,7 +41,7 @@ fn top_word(ctx: &MvarCtx, filename: &str) -> (String, i32) {
         best_count = count;
     }
 
-    (best, best_count)
+    Ok((best, best_count))
 }
 
 fn to_lower(word: String) -> String {
