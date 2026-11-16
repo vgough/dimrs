@@ -20,20 +20,24 @@ fn main() -> anyhow::Result<()> {
 
 #[mvar_entry]
 fn top_word(ctx: &MvarCtx, filename: &str) -> anyhow::Result<(String, i32)> {
+    // read_lines is a generator - the output has more dimensions than the input.
+    // Given a single filename, the result is a string representing all possible lines of the file.
     let line = read_lines(ctx, filename);
+    // from_seq is a generator - the output has more dimensions than the input.
+    // 'word' represents all possible words from all possible lines.
     let word = from_seq(ctx, line.split(' ').map(str::to_string));
+    // to_lower is a pure function, the input and output have the same dimension.
     let word = to_lower(word);
 
-    // Reduce to get a count per word.
+    // Reduce to get a count per word. Count is scoped to unique word,
+    // which creates a partial reduction.
     let mut count = scoped(&word, 0);
     if !word.is_empty() {
-        // `count` is conditional on `word`, forming a cartesian product of the
-        // two. Since `count` is scoped to `word`, this forms a partial reduction.
         count += 1;
     }
 
-    // And flatten to a singleton to get the most frequent word.
-    // `singleton` is like `reduction` but across all dimensions.
+    // Flatten to a singleton to get the most frequent word.
+    // Operating on the `singleton` results in a global reduction.
     let mut best = singleton(String::new());
     let mut best_count = singleton(0);
     if count > best_count {
@@ -41,6 +45,7 @@ fn top_word(ctx: &MvarCtx, filename: &str) -> anyhow::Result<(String, i32)> {
         best_count = count;
     }
 
+    // Return the reduced values - an mvar_entry can only return 0-dimensional values.
     Ok((best, best_count))
 }
 
