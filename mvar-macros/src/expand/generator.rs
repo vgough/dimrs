@@ -1,7 +1,7 @@
-use crate::naming::{generator_module_ident, generator_produce_method, generator_registry_key_tokens};
+use crate::naming::{generator_produce_method, generator_registry_key_tokens};
 use crate::synthesize::compile_error;
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::quote;
 use syn::{FnArg, GenericArgument, Ident, ItemFn, Pat, PathArguments, ReturnType, Type};
 
 /// Expands a `#[mvar_generator]` producer function.
@@ -39,8 +39,6 @@ fn try_expand_generator(input: ItemFn) -> Result<TokenStream, String> {
     let call_args = forward_args(&input.sig)?;
 
     let produce_ident = generator_produce_method();
-    let module_ident = generator_module_ident(&fn_ident);
-    let name_const = format_ident!("__MVAR_GENERATOR_NAME_{}", fn_ident);
     let registry_key = generator_registry_key_tokens(&fn_ident);
 
     let mut surface_sig = input.sig.clone();
@@ -53,7 +51,6 @@ fn try_expand_generator(input: ItemFn) -> Result<TokenStream, String> {
         #[allow(dead_code)]
         #(#fn_attrs)*
         #fn_vis #surface_sig {
-            let _ = &*#module_ident::ENSURE_REGISTERED;
             let __coll = #fn_ident::produce(#(#call_args),*);
             ::mvar::MvarCtx::collect(#ctx_ident, __coll)
                 .expect("mvar generator failed")
@@ -75,26 +72,15 @@ fn try_expand_generator(input: ItemFn) -> Result<TokenStream, String> {
         impl #fn_ident {
             #(#fn_attrs)*
             #fn_vis #produce_sig {
-                let _ = &*#module_ident::ENSURE_REGISTERED;
+                static ENSURE_REGISTERED: ::std::sync::LazyLock<()> =
+                    ::std::sync::LazyLock::new(|| {
+                        ::mvar::registry::register_producer(::mvar::registry::ProducerEntry {
+                            name: #registry_key,
+                        });
+                    });
+                let _ = &*ENSURE_REGISTERED;
                 #orig_block
             }
-        }
-
-        #[doc(hidden)]
-        #[allow(non_snake_case, non_upper_case_globals)]
-        const #name_const: &str = #registry_key;
-
-        #[doc(hidden)]
-        #[allow(non_snake_case, unused)]
-        mod #module_ident {
-            use super::*;
-
-            pub static ENSURE_REGISTERED: ::std::sync::LazyLock<()> =
-                ::std::sync::LazyLock::new(|| {
-                    ::mvar::registry::register_producer(::mvar::registry::ProducerEntry {
-                        name: #name_const,
-                    });
-                });
         }
     })
 }

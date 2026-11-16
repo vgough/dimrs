@@ -11,12 +11,6 @@ pub fn fn_module_ident(fn_ident: &SynIdent) -> Ident {
     format_ident!("__mvar_{}", fn_ident)
 }
 
-/// Hidden module name for a `#[mvar_generator]` registration hook:
-/// `__mvar_gen_{fn_ident}`.
-pub fn generator_module_ident(fn_ident: &SynIdent) -> Ident {
-    format_ident!("__mvar_gen_{}", fn_ident)
-}
-
 /// Method name used to obtain a generator's `PCollection` producer:
 /// `{generator}::produce`.
 pub fn generator_produce_method() -> Ident {
