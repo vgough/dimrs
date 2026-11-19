@@ -9,7 +9,7 @@ tasks:
   test:
     desc: Run the test suite
     cmds:
-      - cargo test
+      - cargo nextest run
 
   clean:
     desc: Clean the project
