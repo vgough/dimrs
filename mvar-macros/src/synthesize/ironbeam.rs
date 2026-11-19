@@ -24,44 +24,14 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
         } => {
             let singleton_name = &singleton.name;
             let singleton_init = &singleton.init;
-
-            let scoped_tokens = scoped
-                .as_ref()
-                .map(|s| synthesize_scoped(s, ctx_name, &unwrap_step))
-                .unwrap_or_default();
-
-            let (elem_bind_ref, elem_bind_val) = if let Some(s) = scoped {
-                let basis_name = &s.basis;
-                let scoped_name = &s.name;
-                (
-                    quote! {
-                        let (#basis_name, #scoped_name) = ::core::clone::Clone::clone(__val);
-                    },
-                    quote! {
-                        let (#basis_name, #scoped_name) = __val;
-                    },
-                )
-            } else {
-                (
-                    quote! {
-                        let #dim_name = ::core::clone::Clone::clone(__val);
-                    },
-                    quote! {
-                        let #dim_name = __val;
-                    },
-                )
-            };
-
-            let filter_tokens = if let Some(predicate) = filter {
-                quote! {
-                    let __dim = __dim.filter_named(&#ctx_name.next_key("filter"), |__val| {
-                        #elem_bind_ref
-                        #predicate
-                    })#unwrap_step;
-                }
-            } else {
-                TokenStream::new()
-            };
+            let (scoped_tokens, _elem_bind_ref, elem_bind_val, filter_tokens) =
+                synthesize_scoped_and_filter(
+                    scoped.as_ref(),
+                    dim_name,
+                    ctx_name,
+                    &unwrap_step,
+                    filter.as_ref(),
+                );
 
             let map_sum_tokens = quote! {
                 let __dim = __dim.map_named(&#ctx_name.next_key("map"), |__val| {
@@ -113,6 +83,64 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
                             .into_iter()
                             .next()
                             .expect("mvar pipeline produced no elements");
+                        #return_tokens
+                    }
+                }
+            }
+        }
+        ProgramKind::Collect {
+            singleton,
+            filter,
+            push_expr,
+            return_ident,
+        } => {
+            let singleton_name = &singleton.name;
+            let singleton_init = &singleton.init;
+            let (scoped_tokens, _elem_bind_ref, elem_bind_val, filter_tokens) =
+                synthesize_scoped_and_filter(
+                    scoped.as_ref(),
+                    dim_name,
+                    ctx_name,
+                    &unwrap_step,
+                    filter.as_ref(),
+                );
+
+            let map_push_tokens = quote! {
+                let __dim = __dim.map_named(&#ctx_name.next_key("map"), |__val| {
+                    #elem_bind_val
+                    #push_expr
+                })#unwrap_step;
+            };
+
+            if fallible {
+                quote! {
+                    {
+                        #dim_chain_tokens
+                        #scoped_tokens
+                        #filter_tokens
+                        #map_push_tokens
+                        let mut #singleton_name = #singleton_init;
+                        #singleton_name.extend(#ctx_name.collect(__dim)?);
+                        ::core::result::Result::Ok(#return_ident)
+                    }
+                }
+            } else {
+                let return_tokens = if matches!(sig.output, syn::ReturnType::Default) {
+                    quote! {}
+                } else {
+                    quote! { #return_ident }
+                };
+
+                quote! {
+                    {
+                        #dim_chain_tokens
+                        #scoped_tokens
+                        #filter_tokens
+                        #map_push_tokens
+                        let mut #singleton_name = #singleton_init;
+                        #singleton_name.extend(
+                            #ctx_name.collect(__dim).expect("mvar pipeline failed"),
+                        );
                         #return_tokens
                     }
                 }
@@ -270,6 +298,53 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
             }
         }
     }
+}
+
+fn synthesize_scoped_and_filter(
+    scoped: Option<&ScopedReduction>,
+    dim_name: &syn::Ident,
+    ctx_name: &syn::Ident,
+    unwrap_step: &TokenStream,
+    filter: Option<&Expr>,
+) -> (TokenStream, TokenStream, TokenStream, TokenStream) {
+    let scoped_tokens = scoped
+        .map(|s| synthesize_scoped(s, ctx_name, unwrap_step))
+        .unwrap_or_default();
+
+    let (elem_bind_ref, elem_bind_val) = if let Some(s) = scoped {
+        let basis_name = &s.basis;
+        let scoped_name = &s.name;
+        (
+            quote! {
+                let (#basis_name, #scoped_name) = ::core::clone::Clone::clone(__val);
+            },
+            quote! {
+                let (#basis_name, #scoped_name) = __val;
+            },
+        )
+    } else {
+        (
+            quote! {
+                let #dim_name = ::core::clone::Clone::clone(__val);
+            },
+            quote! {
+                let #dim_name = __val;
+            },
+        )
+    };
+
+    let filter_tokens = if let Some(predicate) = filter {
+        quote! {
+            let __dim = __dim.filter_named(&#ctx_name.next_key("filter"), |__val| {
+                #elem_bind_ref
+                #predicate
+            })#unwrap_step;
+        }
+    } else {
+        TokenStream::new()
+    };
+
+    (scoped_tokens, elem_bind_ref, elem_bind_val, filter_tokens)
 }
 
 fn synthesize_scoped(

@@ -16,12 +16,9 @@ tasks:
     cmds:
       - cargo clean
 
-  wordcount:
-    desc: Run the wordcount example
+  example:
+    desc: "Run an example (default: wordcount; e.g. task example -- collect)"
+    vars:
+      EXAMPLE: '{{.CLI_ARGS | default .EXAMPLE | default "wordcount"}}'
     cmds:
-      - cargo run -p mvar --example wordcount
-
-  linear:
-    desc: Run the linear example
-    cmds:
-      - cargo run -p mvar --example linear
+      - cargo run -p mvar --example {{.EXAMPLE}}

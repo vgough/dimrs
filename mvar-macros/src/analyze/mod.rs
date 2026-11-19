@@ -40,6 +40,7 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
     let mut singletons: Vec<Singleton> = Vec::new();
     let mut singleton_if: Option<syn::ExprIf> = None;
     let mut sum_expr: Option<Expr> = None;
+    let mut push_expr: Option<Expr> = None;
     let mut effects: Vec<Expr> = Vec::new();
 
     for stmt in body_stmts {
@@ -63,6 +64,7 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                     if scoped_decl.is_some()
                         || !singletons.is_empty()
                         || sum_expr.is_some()
+                        || push_expr.is_some()
                         || !effects.is_empty()
                     {
                         return Err(
@@ -130,7 +132,7 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                             "cannot mix foreach side-effects with singleton reduction".to_string(),
                         );
                     }
-                    if singleton_if.is_some() || sum_expr.is_some() {
+                    if singleton_if.is_some() || sum_expr.is_some() || push_expr.is_some() {
                         return Err(
                             "singleton(...) bindings must appear before singleton accumulation"
                                 .to_string(),
@@ -146,6 +148,7 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                     if scoped_decl.is_none()
                         && singletons.is_empty()
                         && sum_expr.is_none()
+                        && push_expr.is_none()
                         && effects.is_empty()
                         && expr_references_ident(&init.expr, &curr_dim)
                     {
@@ -195,7 +198,7 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                             .to_string(),
                     );
                 }
-                if singleton_if.is_some() || sum_expr.is_some() {
+                if singleton_if.is_some() || sum_expr.is_some() || push_expr.is_some() {
                     return Err("only one singleton if-guard is supported".to_string());
                 }
                 singleton_if = Some(if_expr.clone());
@@ -214,9 +217,21 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                         }
                     }
                 }
-                if !singletons.is_empty() || singleton_if.is_some() || sum_expr.is_some() {
-                    if singletons.len() == 1 && sum_expr.is_none() && singleton_if.is_none() {
-                        sum_expr = Some(parse_assign_add(expr)?);
+                if !singletons.is_empty()
+                    || singleton_if.is_some()
+                    || sum_expr.is_some()
+                    || push_expr.is_some()
+                {
+                    if singletons.len() == 1
+                        && sum_expr.is_none()
+                        && push_expr.is_none()
+                        && singleton_if.is_none()
+                    {
+                        if let Ok(pushed) = parse_push(expr, &singletons[0].name) {
+                            push_expr = Some(pushed);
+                        } else {
+                            sum_expr = Some(parse_assign_add(expr)?);
+                        }
                     } else {
                         return Err("unsupported statement in mvar function body".to_string());
                     }
@@ -235,6 +250,7 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                     || !singletons.is_empty()
                     || singleton_if.is_some()
                     || sum_expr.is_some()
+                    || push_expr.is_some()
                 {
                     return Err(
                         "cannot mix foreach side-effects with scoped or singleton reduction"
@@ -286,14 +302,23 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
             return Err("cannot mix foreach side-effects with singleton reduction".to_string());
         }
 
-        // Check whether this is a single-singleton `+=` sum or a conditional `=` reduction.
+        // Check whether this is a single-singleton `.push(...)` collect, a
+        // single-singleton `+=` sum, or a conditional `=` reduction.
+        let is_collect = singletons.len() == 1
+            && (push_expr.is_some()
+                || matches!(
+                    &singleton_if,
+                    Some(if_expr)
+                        if parse_push_from_block(&if_expr.then_branch, &singletons[0].name).is_ok()
+                ));
         let is_sum = singletons.len() == 1
+            && !is_collect
             && match &singleton_if {
                 None => true,
                 Some(if_expr) => parse_assign_add_from_block(&if_expr.then_branch).is_ok(),
             };
 
-        if is_sum {
+        if is_collect || is_sum {
             let singleton = singletons.into_iter().next().unwrap();
             let return_ident = parse_return_ident(&return_expr)?;
             if return_ident != singleton.name {
@@ -304,6 +329,11 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
             }
 
             let filter = if let Some(if_expr) = &singleton_if {
+                if if_expr.else_branch.is_some() {
+                    return Err(
+                        "if-guard in singleton reduction cannot have an else branch".to_string(),
+                    );
+                }
                 let pred = (*if_expr.cond).clone();
                 let refs_dim = expr_references_ident(&pred, &active_dim)
                     || scoped
@@ -317,23 +347,38 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                 None
             };
 
-            let sum_expr = if let Some(if_expr) = &singleton_if {
-                parse_assign_add_from_block(&if_expr.then_branch)?
-            } else {
-                sum_expr.unwrap_or_else(|| {
-                    Expr::Path(syn::ExprPath {
-                        attrs: Vec::new(),
-                        qself: None,
-                        path: syn::Path::from(active_dim.clone()),
-                    })
-                })
-            };
+            if is_collect {
+                let push_expr = if let Some(if_expr) = &singleton_if {
+                    parse_push_from_block(&if_expr.then_branch, &singleton.name)?
+                } else {
+                    push_expr.expect("checked is_collect")
+                };
 
-            ProgramKind::Sum {
-                singleton,
-                filter,
-                sum_expr,
-                return_ident,
+                ProgramKind::Collect {
+                    singleton,
+                    filter,
+                    push_expr,
+                    return_ident,
+                }
+            } else {
+                let sum_expr = if let Some(if_expr) = &singleton_if {
+                    parse_assign_add_from_block(&if_expr.then_branch)?
+                } else {
+                    sum_expr.unwrap_or_else(|| {
+                        Expr::Path(syn::ExprPath {
+                            attrs: Vec::new(),
+                            qself: None,
+                            path: syn::Path::from(active_dim.clone()),
+                        })
+                    })
+                };
+
+                ProgramKind::Sum {
+                    singleton,
+                    filter,
+                    sum_expr,
+                    return_ident,
+                }
             }
         } else {
             let if_expr = singleton_if.ok_or_else(|| {
@@ -562,6 +607,37 @@ fn parse_assign_add(expr: &Expr) -> Result<Expr, String> {
     }
 
     Ok((*bin.right).clone())
+}
+
+fn parse_push_from_block(block: &Block, target: &syn::Ident) -> Result<Expr, String> {
+    if block.stmts.len() != 1 {
+        return Err("if-guard body must contain a single statement".to_string());
+    }
+
+    match &block.stmts[0] {
+        Stmt::Expr(expr, _) => parse_push(expr, target),
+        _ => Err(format!("if-guard body must be `{target}.push(<expr>)`")),
+    }
+}
+
+fn parse_push(expr: &Expr, target: &syn::Ident) -> Result<Expr, String> {
+    let Expr::MethodCall(call) = expr else {
+        return Err(format!("expected `{target}.push(<expr>)`"));
+    };
+
+    if call.method != "push" || call.args.len() != 1 {
+        return Err(format!("expected `{target}.push(<expr>)`"));
+    }
+
+    let Expr::Path(recv) = call.receiver.as_ref() else {
+        return Err(format!("expected `{target}.push(<expr>)`"));
+    };
+
+    if recv.path.get_ident() != Some(target) {
+        return Err(format!("expected `{target}.push(<expr>)`"));
+    }
+
+    Ok(call.args[0].clone())
 }
 
 fn parse_return_ident(expr: &Expr) -> Result<syn::Ident, String> {

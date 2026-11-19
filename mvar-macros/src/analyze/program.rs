@@ -60,6 +60,14 @@ pub enum ProgramKind {
         sum_expr: Expr,
         return_ident: Ident,
     },
+    /// Collect a dimension (or scoped partial reduction) into a singleton `Vec`
+    /// via `.push(...)` (with an optional `if` filter).
+    Collect {
+        singleton: Singleton,
+        filter: Option<Expr>,
+        push_expr: Expr,
+        return_ident: Ident,
+    },
     /// Conditional reduction into one or more singletons.
     ConditionalReduce {
         singletons: Vec<Singleton>,
