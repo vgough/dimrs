@@ -20,7 +20,7 @@ pub fn read_lines(ctx: &MvarCtx, filename: &str) -> PCollection<String> {
 #[mvar_generator]
 pub fn from_seq<T>(ctx: &MvarCtx, iter: impl IntoIterator<Item = T>) -> PCollection<T>
 where
-    T: Element,
+    T: Element + Clone + Sync,
 {
     source(ctx, iter)
 }

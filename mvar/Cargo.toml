@@ -8,5 +8,5 @@ repository.workspace = true
 
 [dependencies]
 anyhow = "1"
-ironbeam = { version = "4", default-features = false }
+ironbeam = { git = "https://github.com/nhubbard/ironbeam", tag = "v5.0.0", default-features = false }
 mvar-macros = { path = "../mvar-macros" }

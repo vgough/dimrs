@@ -21,6 +21,11 @@ extern crate self as mvar;
 pub use ironbeam::{Element, PCollection, Pipeline};
 pub use mvar_macros::{bind, mvar, mvar_entry, mvar_fn, mvar_generator};
 
+#[doc(hidden)]
+pub mod __private {
+    pub use ironbeam::v5::prelude::*;
+}
+
 pub mod registry;
 pub mod stdlib;
 
@@ -45,6 +50,7 @@ pub struct MvarCtx {
     mode: ExecutionMode,
     function_name: std::cell::Cell<Option<&'static str>>,
     pipeline: std::cell::RefCell<Pipeline>,
+    next_key: std::cell::Cell<usize>,
 }
 
 impl std::fmt::Debug for MvarCtx {
@@ -98,6 +104,14 @@ impl MvarCtx {
     pub fn enter_function(ctx: &Self, name: &'static str) {
         ctx.function_name.set(Some(name));
         *ctx.pipeline.borrow_mut() = Pipeline::default();
+        ctx.next_key.set(0);
+    }
+
+    /// Returns a unique node key for the current pipeline graph.
+    pub fn next_key(&self, prefix: &str) -> String {
+        let id = self.next_key.get();
+        self.next_key.set(id + 1);
+        format!("{prefix}_{id}")
     }
 
     /// Clears the active entry function name.
@@ -108,12 +122,19 @@ impl MvarCtx {
     /// Collects an Ironbeam `PCollection` using the configured execution mode.
     pub fn collect<T>(&self, coll: PCollection<T>) -> anyhow::Result<Vec<T>>
     where
-        T: Element + Send + Sync + 'static,
+        T: Element,
     {
-        match self.execution_mode() {
+        use ironbeam::DirectCollectExt;
+        let out = match self.execution_mode() {
             ExecutionMode::Sequential => coll.collect_seq(),
-            ExecutionMode::Parallel => coll.collect_par(None, None),
-        }
+            ExecutionMode::Parallel => {
+                let parallelism = std::thread::available_parallelism()
+                    .map(std::num::NonZeroUsize::get)
+                    .unwrap_or(1);
+                coll.collect_par(parallelism)
+            }
+        };
+        Ok(out?)
     }
 }
 
@@ -130,10 +151,12 @@ impl MvarCtx {
 /// ```
 pub fn source<T, I>(ctx: &MvarCtx, iter: I) -> PCollection<T>
 where
-    T: Element,
+    T: Element + Clone + Sync,
     I: IntoIterator<Item = T>,
 {
-    ironbeam::from_iter(&ctx.pipeline(), iter)
+    ctx.pipeline()
+        .from_iter(&ctx.next_key("source"), iter)
+        .expect("mvar: failed to create source")
 }
 
 /// Generic closure-driven combiner used by macro-expanded reductions.
@@ -146,7 +169,7 @@ pub struct Fold<Init, Step, Merge> {
 impl<V, A, Init, Step, Merge> ironbeam::CombineFn<V, A, A> for Fold<Init, Step, Merge>
 where
     V: Element,
-    A: Element,
+    A: Element + Clone,
     Init: Fn() -> A + Send + Sync + 'static,
     Step: Fn(A, V) -> A + Send + Sync + 'static,
     Merge: Fn(A, A) -> A + Send + Sync + 'static,

@@ -7,7 +7,12 @@ use syn::{Expr, Signature};
 pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> TokenStream {
     let ctx_name = &program.ctx_name;
     let dim_name = program.active_dim_name();
-    let dim_chain_tokens = synthesize_dim_chain(program);
+    let unwrap_step = if fallible {
+        quote! { ? }
+    } else {
+        quote! { .expect("mvar pipeline build failed") }
+    };
+    let dim_chain_tokens = synthesize_dim_chain(program, &unwrap_step);
     let scoped = &program.scoped;
 
     match &program.kind {
@@ -22,39 +27,49 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
 
             let scoped_tokens = scoped
                 .as_ref()
-                .map(synthesize_scoped)
+                .map(|s| synthesize_scoped(s, ctx_name, &unwrap_step))
                 .unwrap_or_default();
 
-            let elem_bind_tokens = if let Some(s) = scoped {
+            let (elem_bind_ref, elem_bind_val) = if let Some(s) = scoped {
                 let basis_name = &s.basis;
                 let scoped_name = &s.name;
-                quote! {
-                    let (#basis_name, #scoped_name) = ::core::clone::Clone::clone(__val);
-                }
+                (
+                    quote! {
+                        let (#basis_name, #scoped_name) = ::core::clone::Clone::clone(__val);
+                    },
+                    quote! {
+                        let (#basis_name, #scoped_name) = __val;
+                    },
+                )
             } else {
-                quote! {
-                    let #dim_name = ::core::clone::Clone::clone(__val);
-                }
+                (
+                    quote! {
+                        let #dim_name = ::core::clone::Clone::clone(__val);
+                    },
+                    quote! {
+                        let #dim_name = __val;
+                    },
+                )
             };
 
             let filter_tokens = if let Some(predicate) = filter {
                 quote! {
-                    let __dim = __dim.filter(|__val| {
-                        #elem_bind_tokens
+                    let __dim = __dim.filter_named(&#ctx_name.next_key("filter"), |__val| {
+                        #elem_bind_ref
                         #predicate
-                    });
+                    })#unwrap_step;
                 }
             } else {
                 TokenStream::new()
             };
 
             let map_sum_tokens = quote! {
-                let __dim = __dim.map(|__val| {
-                    #elem_bind_tokens
+                let __dim = __dim.map_named(&#ctx_name.next_key("map"), |__val| {
+                    #elem_bind_val
                     let mut #singleton_name = #singleton_init;
                     #singleton_name += #sum_expr;
                     #singleton_name
-                });
+                })#unwrap_step;
             };
 
             if fallible {
@@ -64,7 +79,10 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
                         #scoped_tokens
                         #filter_tokens
                         #map_sum_tokens
-                        let __out = __dim.sum_globally();
+                        let __out = ::mvar::__private::ElementwiseExt::sum_globally_named(
+                            &__dim,
+                            &#ctx_name.next_key("sum_globally"),
+                        )?;
                         let __vec = #ctx_name.collect(__out)?;
                         let #singleton_name = __vec.into_iter().next().ok_or_else(|| {
                             ::anyhow::anyhow!("mvar pipeline produced no elements")
@@ -85,7 +103,11 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
                         #scoped_tokens
                         #filter_tokens
                         #map_sum_tokens
-                        let __out = __dim.sum_globally();
+                        let __out = ::mvar::__private::ElementwiseExt::sum_globally_named(
+                            &__dim,
+                            &#ctx_name.next_key("sum_globally"),
+                        )
+                        .expect("mvar pipeline build failed");
                         let __vec = #ctx_name.collect(__out).expect("mvar pipeline failed");
                         let #singleton_name = __vec
                             .into_iter()
@@ -104,7 +126,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
         } => {
             let scoped_tokens = scoped
                 .as_ref()
-                .map(synthesize_scoped)
+                .map(|s| synthesize_scoped(s, ctx_name, &unwrap_step))
                 .unwrap_or_default();
 
             let elem_pat = if let Some(s) = scoped {
@@ -153,7 +175,8 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
             };
 
             let fold_tokens = quote! {
-                let __out = __dim.combine_globally(
+                let __out = __dim.combine_globally_lifted_named(
+                    &#ctx_name.next_key("combine_globally"),
                     ::mvar::Fold {
                         init: || ( #(#singleton_inits,)* ),
                         step: |( #(mut #singleton_names,)* ), #elem_pat| {
@@ -169,8 +192,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
                             ( #(#singleton_names,)* )
                         },
                     },
-                    ::core::option::Option::None,
-                );
+                )#unwrap_step;
             };
 
             if fallible {
@@ -216,11 +238,11 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
                 quote! {
                     {
                         #dim_chain_tokens
-                        let __out = __dim.map(|__val| {
-                            let #dim_name = ::core::clone::Clone::clone(__val);
+                        let __out = __dim.map_named(&#ctx_name.next_key("map"), |__val| {
+                            let #dim_name = __val;
                             #(#effects;)*
-                            ()
-                        });
+                            0u8
+                        })?;
                         let _ = #ctx_name.collect(__out)?;
                         #return_expr
                     }
@@ -235,11 +257,12 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
                 quote! {
                     {
                         #dim_chain_tokens
-                        let __out = __dim.map(|__val| {
-                            let #dim_name = ::core::clone::Clone::clone(__val);
+                        let __out = __dim.map_named(&#ctx_name.next_key("map"), |__val| {
+                            let #dim_name = __val;
                             #(#effects;)*
-                            ()
-                        });
+                            0u8
+                        })
+                        .expect("mvar pipeline build failed");
                         let _ = #ctx_name.collect(__out).expect("mvar pipeline failed");
                         #return_tokens
                     }
@@ -249,7 +272,11 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
     }
 }
 
-fn synthesize_scoped(scoped: &ScopedReduction) -> TokenStream {
+fn synthesize_scoped(
+    scoped: &ScopedReduction,
+    ctx_name: &syn::Ident,
+    unwrap_step: &TokenStream,
+) -> TokenStream {
     let basis_name = &scoped.basis;
     let scoped_name = &scoped.name;
     let scoped_init = &scoped.init;
@@ -257,10 +284,10 @@ fn synthesize_scoped(scoped: &ScopedReduction) -> TokenStream {
 
     let filter_tokens = if let Some(pred) = &scoped.filter {
         quote! {
-            let __dim = __dim.filter(|__val| {
+            let __dim = __dim.filter_named(&#ctx_name.next_key("filter"), |__val| {
                 let #basis_name = ::core::clone::Clone::clone(__val);
                 #pred
-            });
+            })#unwrap_step;
         }
     } else {
         TokenStream::new()
@@ -269,17 +296,21 @@ fn synthesize_scoped(scoped: &ScopedReduction) -> TokenStream {
     quote! {
         #filter_tokens
         let __dim = __dim
-            .map(|__val| {
-                let #basis_name = ::core::clone::Clone::clone(__val);
+            .map_named(&#ctx_name.next_key("map"), |__val| {
+                let #basis_name = __val;
                 let mut #scoped_name = #scoped_init;
                 #scoped_name += #add_expr;
                 (#basis_name, #scoped_name)
-            })
-            .sum_per_key();
+            })#unwrap_step;
+        let __dim = ::mvar::__private::KeyedExt::sum_per_key_named(
+            &__dim,
+            &#ctx_name.next_key("sum_per_key"),
+        )#unwrap_step;
     }
 }
 
-fn synthesize_dim_chain(program: &MvarProgram) -> TokenStream {
+fn synthesize_dim_chain(program: &MvarProgram, unwrap_step: &TokenStream) -> TokenStream {
+    let ctx_name = &program.ctx_name;
     let producer_callee = producer_path(&program.dimension.callee);
     let producer_args = &program.dimension.args;
 
@@ -292,23 +323,23 @@ fn synthesize_dim_chain(program: &MvarProgram) -> TokenStream {
         } => {
             let step_producer = producer_path(callee);
             quote! {
-                let __dim = __dim.flat_map(|__val| {
-                    let #input_dim = ::core::clone::Clone::clone(__val);
+                let __dim = __dim.flat_map_named(&#ctx_name.next_key("flat_map"), |__val| {
+                    let #input_dim = __val;
                     let __sub_ctx = ::mvar::MvarCtx::new();
                     let __sub_coll = #step_producer(&__sub_ctx, #(#non_ctx_args),*);
                     ::mvar::MvarCtx::collect(&__sub_ctx, __sub_coll)
                         .expect("mvar generator failed")
-                });
+                })#unwrap_step;
             }
         }
         DimStep::Map {
             input_dim, expr, ..
         } => {
             quote! {
-                let __dim = __dim.map(|__val| {
-                    let #input_dim = ::core::clone::Clone::clone(__val);
+                let __dim = __dim.map_named(&#ctx_name.next_key("map"), |__val| {
+                    let #input_dim = __val;
                     #expr
-                });
+                })#unwrap_step;
             }
         }
     });
