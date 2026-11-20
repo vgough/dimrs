@@ -29,7 +29,7 @@ pub mod __private {
 pub mod registry;
 pub mod stdlib;
 
-pub use stdlib::{from_seq, range, read_lines, scoped, singleton};
+pub use stdlib::{from_seq, range, read_lines, scoped, select, singleton};
 
 /// Execution mode for an mvar pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

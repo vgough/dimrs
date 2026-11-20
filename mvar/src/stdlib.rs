@@ -42,3 +42,10 @@ pub fn scoped<T>(_basis: &impl std::any::Any, initial: T) -> T {
 pub fn singleton<T>(value: T) -> T {
     value
 }
+
+/// Constrains dimensional combinations to those satisfying `cond`.
+///
+/// When `cond` equates keys from two independent dimensions (for example,
+/// `select(user.0 == order.0)`), the macro compiles it into an inner join.
+/// When `cond` references a single dimension, it compiles into a filter.
+pub fn select(_cond: bool) {}

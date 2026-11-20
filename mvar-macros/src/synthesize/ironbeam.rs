@@ -1,4 +1,4 @@
-use crate::analyze::{DimStep, MvarProgram, ProgramKind, ScopedReduction};
+use crate::analyze::{BindPat, MvarProgram, ProgramKind, ScopedReduction, StreamId, StreamOp};
 use crate::naming::producer_path;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -6,13 +6,13 @@ use syn::{Expr, Signature};
 
 pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> TokenStream {
     let ctx_name = &program.ctx_name;
-    let dim_name = program.active_dim_name();
+    let final_pat = &program.final_pat;
     let unwrap_step = if fallible {
         quote! { ? }
     } else {
         quote! { .expect("mvar pipeline build failed") }
     };
-    let dim_chain_tokens = synthesize_dim_chain(program, &unwrap_step);
+    let stream_ops_tokens = synthesize_stream_ops(program, &unwrap_step);
     let scoped = &program.scoped;
 
     match &program.kind {
@@ -27,7 +27,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
             let (scoped_tokens, _elem_bind_ref, elem_bind_val, filter_tokens) =
                 synthesize_scoped_and_filter(
                     scoped.as_ref(),
-                    dim_name,
+                    final_pat,
                     ctx_name,
                     &unwrap_step,
                     filter.as_ref(),
@@ -45,7 +45,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
             if fallible {
                 quote! {
                     {
-                        #dim_chain_tokens
+                        #stream_ops_tokens
                         #scoped_tokens
                         #filter_tokens
                         #map_sum_tokens
@@ -69,7 +69,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
 
                 quote! {
                     {
-                        #dim_chain_tokens
+                        #stream_ops_tokens
                         #scoped_tokens
                         #filter_tokens
                         #map_sum_tokens
@@ -99,7 +99,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
             let (scoped_tokens, _elem_bind_ref, elem_bind_val, filter_tokens) =
                 synthesize_scoped_and_filter(
                     scoped.as_ref(),
-                    dim_name,
+                    final_pat,
                     ctx_name,
                     &unwrap_step,
                     filter.as_ref(),
@@ -115,7 +115,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
             if fallible {
                 quote! {
                     {
-                        #dim_chain_tokens
+                        #stream_ops_tokens
                         #scoped_tokens
                         #filter_tokens
                         #map_push_tokens
@@ -133,7 +133,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
 
                 quote! {
                     {
-                        #dim_chain_tokens
+                        #stream_ops_tokens
                         #scoped_tokens
                         #filter_tokens
                         #map_push_tokens
@@ -154,7 +154,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
         } => {
             let scoped_tokens = scoped
                 .as_ref()
-                .map(|s| synthesize_scoped(s, ctx_name, &unwrap_step))
+                .map(|s| synthesize_scoped(s, final_pat, ctx_name, &unwrap_step))
                 .unwrap_or_default();
 
             let elem_pat = if let Some(s) = scoped {
@@ -162,7 +162,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
                 let scoped_name = &s.name;
                 quote! { (#basis_name, #scoped_name) }
             } else {
-                quote! { #dim_name }
+                final_pat.to_tokens()
             };
 
             let singleton_names: Vec<_> = singletons.iter().map(|s| &s.name).collect();
@@ -226,7 +226,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
             if fallible {
                 quote! {
                     {
-                        #dim_chain_tokens
+                        #stream_ops_tokens
                         #scoped_tokens
                         #fold_tokens
                         let __vec = #ctx_name.collect(__out)?;
@@ -245,7 +245,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
 
                 quote! {
                     {
-                        #dim_chain_tokens
+                        #stream_ops_tokens
                         #scoped_tokens
                         #fold_tokens
                         let __vec = #ctx_name.collect(__out).expect("mvar pipeline failed");
@@ -262,12 +262,13 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
             effects,
             return_expr,
         } => {
+            let pat_tokens = final_pat.to_tokens();
             if fallible {
                 quote! {
                     {
-                        #dim_chain_tokens
+                        #stream_ops_tokens
                         let __out = __dim.map_named(&#ctx_name.next_key("map"), |__val| {
-                            let #dim_name = __val;
+                            let #pat_tokens = __val;
                             #(#effects;)*
                             0u8
                         })?;
@@ -284,9 +285,9 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
 
                 quote! {
                     {
-                        #dim_chain_tokens
+                        #stream_ops_tokens
                         let __out = __dim.map_named(&#ctx_name.next_key("map"), |__val| {
-                            let #dim_name = __val;
+                            let #pat_tokens = __val;
                             #(#effects;)*
                             0u8
                         })
@@ -302,13 +303,13 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
 
 fn synthesize_scoped_and_filter(
     scoped: Option<&ScopedReduction>,
-    dim_name: &syn::Ident,
+    final_pat: &BindPat,
     ctx_name: &syn::Ident,
     unwrap_step: &TokenStream,
     filter: Option<&Expr>,
 ) -> (TokenStream, TokenStream, TokenStream, TokenStream) {
     let scoped_tokens = scoped
-        .map(|s| synthesize_scoped(s, ctx_name, unwrap_step))
+        .map(|s| synthesize_scoped(s, final_pat, ctx_name, unwrap_step))
         .unwrap_or_default();
 
     let (elem_bind_ref, elem_bind_val) = if let Some(s) = scoped {
@@ -323,12 +324,13 @@ fn synthesize_scoped_and_filter(
             },
         )
     } else {
+        let pat_tokens = final_pat.to_tokens();
         (
             quote! {
-                let #dim_name = ::core::clone::Clone::clone(__val);
+                let #pat_tokens = ::core::clone::Clone::clone(__val);
             },
             quote! {
-                let #dim_name = __val;
+                let #pat_tokens = __val;
             },
         )
     };
@@ -349,9 +351,11 @@ fn synthesize_scoped_and_filter(
 
 fn synthesize_scoped(
     scoped: &ScopedReduction,
+    final_pat: &BindPat,
     ctx_name: &syn::Ident,
     unwrap_step: &TokenStream,
 ) -> TokenStream {
+    let pat_tokens = final_pat.to_tokens();
     let basis_name = &scoped.basis;
     let scoped_name = &scoped.name;
     let scoped_init = &scoped.init;
@@ -360,7 +364,7 @@ fn synthesize_scoped(
     let filter_tokens = if let Some(pred) = &scoped.filter {
         quote! {
             let __dim = __dim.filter_named(&#ctx_name.next_key("filter"), |__val| {
-                let #basis_name = ::core::clone::Clone::clone(__val);
+                let #pat_tokens = ::core::clone::Clone::clone(__val);
                 #pred
             })#unwrap_step;
         }
@@ -372,7 +376,7 @@ fn synthesize_scoped(
         #filter_tokens
         let __dim = __dim
             .map_named(&#ctx_name.next_key("map"), |__val| {
-                let #basis_name = __val;
+                let #pat_tokens = __val;
                 let mut #scoped_name = #scoped_init;
                 #scoped_name += #add_expr;
                 (#basis_name, #scoped_name)
@@ -384,22 +388,35 @@ fn synthesize_scoped(
     }
 }
 
-fn synthesize_dim_chain(program: &MvarProgram, unwrap_step: &TokenStream) -> TokenStream {
-    let ctx_name = &program.ctx_name;
-    let producer_callee = producer_path(&program.dimension.callee);
-    let producer_args = &program.dimension.args;
+fn stream_ident(id: StreamId) -> syn::Ident {
+    format_ident!("__stream_{}", id.0)
+}
 
-    let step_tokens = program.steps.iter().map(|step| match step {
-        DimStep::FlatMap {
-            input_dim,
+fn synthesize_stream_ops(program: &MvarProgram, unwrap_step: &TokenStream) -> TokenStream {
+    let ctx_name = &program.ctx_name;
+
+    let op_tokens = program.ops.iter().map(|op| match op {
+        StreamOp::Source { id, dim } => {
+            let s_ident = stream_ident(*id);
+            let producer_callee = producer_path(&dim.callee);
+            let producer_args = &dim.args;
+            quote! {
+                let #s_ident = #producer_callee(#producer_args);
+            }
+        }
+        StreamOp::FlatMap {
+            stream,
+            input_pat,
             callee,
             non_ctx_args,
             ..
         } => {
+            let s_ident = stream_ident(*stream);
+            let pat_tokens = input_pat.to_tokens();
             let step_producer = producer_path(callee);
             quote! {
-                let __dim = __dim.flat_map_named(&#ctx_name.next_key("flat_map"), |__val| {
-                    let #input_dim = __val;
+                let #s_ident = #s_ident.flat_map_named(&#ctx_name.next_key("flat_map"), |__val| {
+                    let #pat_tokens = __val;
                     let __sub_ctx = ::mvar::MvarCtx::new();
                     let __sub_coll = #step_producer(&__sub_ctx, #(#non_ctx_args),*);
                     ::mvar::MvarCtx::collect(&__sub_ctx, __sub_coll)
@@ -407,20 +424,85 @@ fn synthesize_dim_chain(program: &MvarProgram, unwrap_step: &TokenStream) -> Tok
                 })#unwrap_step;
             }
         }
-        DimStep::Map {
-            input_dim, expr, ..
+        StreamOp::Map {
+            stream,
+            input_pat,
+            expr,
+            ..
         } => {
+            let s_ident = stream_ident(*stream);
+            let pat_tokens = input_pat.to_tokens();
             quote! {
-                let __dim = __dim.map_named(&#ctx_name.next_key("map"), |__val| {
-                    let #input_dim = __val;
+                let #s_ident = #s_ident.map_named(&#ctx_name.next_key("map"), |__val| {
+                    let #pat_tokens = __val;
                     #expr
                 })#unwrap_step;
             }
         }
+        StreamOp::Filter {
+            stream,
+            input_pat,
+            predicate,
+        } => {
+            let s_ident = stream_ident(*stream);
+            let pat_tokens = input_pat.to_tokens();
+            quote! {
+                let #s_ident = #s_ident.filter_named(&#ctx_name.next_key("filter"), |__val| {
+                    let #pat_tokens = ::core::clone::Clone::clone(__val);
+                    #predicate
+                })#unwrap_step;
+            }
+        }
+        StreamOp::Inspect {
+            stream,
+            input_pat,
+            effect,
+        } => {
+            let s_ident = stream_ident(*stream);
+            let pat_tokens = input_pat.to_tokens();
+            quote! {
+                let #s_ident = #s_ident.map_named(&#ctx_name.next_key("inspect"), |__val| {
+                    let #pat_tokens = __val;
+                    #effect;
+                    #pat_tokens
+                })#unwrap_step;
+            }
+        }
+        StreamOp::JoinInner {
+            out_id,
+            left,
+            left_pat,
+            left_key,
+            right,
+            right_pat,
+            right_key,
+        } => {
+            let out_ident = stream_ident(*out_id);
+            let left_ident = stream_ident(*left);
+            let right_ident = stream_ident(*right);
+            let l_pat = left_pat.to_tokens();
+            let r_pat = right_pat.to_tokens();
+            quote! {
+                let __join_left = #left_ident.map_named(&#ctx_name.next_key("key_by"), |__val| {
+                    let #l_pat = __val;
+                    let __key = ::core::clone::Clone::clone(&(#left_key));
+                    (__key, #l_pat)
+                })#unwrap_step;
+                let __join_right = #right_ident.map_named(&#ctx_name.next_key("key_by"), |__val| {
+                    let #r_pat = __val;
+                    let __key = ::core::clone::Clone::clone(&(#right_key));
+                    (__key, #r_pat)
+                })#unwrap_step;
+                let #out_ident = __join_left
+                    .join_inner_named(&#ctx_name.next_key("join_inner"), &__join_right)#unwrap_step
+                    .map_named(&#ctx_name.next_key("join_flatten"), |(_, (__l, __r))| (__l, __r))#unwrap_step;
+            }
+        }
     });
 
+    let final_ident = stream_ident(program.final_stream);
     quote! {
-        let __dim = #producer_callee(#producer_args);
-        #(#step_tokens)*
+        #(#op_tokens)*
+        let __dim = #final_ident;
     }
 }
