@@ -1,5 +1,5 @@
 use mvar::{
-    bind, from_seq, mvar, mvar_entry, scoped, singleton, ExecutionMode, MvarCtx,
+    bind, from_seq, mvar, mvar_entry, scoped, singleton, ExecutionMode, MvarCtx, Recipe,
 };
 
 fn to_lower(word: String) -> String {
@@ -7,7 +7,7 @@ fn to_lower(word: String) -> String {
 }
 
 #[mvar_entry]
-fn top_word_from_lines(ctx: &MvarCtx, lines: Vec<String>) -> anyhow::Result<(String, i32)> {
+fn top_word_from_lines(ctx: &MvarCtx, lines: Vec<String>) -> Recipe<(String, i32)> {
     let line = from_seq(ctx, lines);
     let word = from_seq(ctx, line.split(' ').map(str::to_string));
     let word = to_lower(word);
@@ -24,7 +24,7 @@ fn top_word_from_lines(ctx: &MvarCtx, lines: Vec<String>) -> anyhow::Result<(Str
         best_count = count;
     }
 
-    Ok((best, best_count))
+    (best, best_count)
 }
 
 #[mvar]
@@ -49,7 +49,7 @@ fn top_word_bound(ctx: &MvarCtx, lines: Vec<String>) -> (String, i32) {
 }
 
 #[mvar_entry]
-fn count_repeated_words(ctx: &MvarCtx, lines: Vec<String>) -> anyhow::Result<i32> {
+fn count_repeated_words(ctx: &MvarCtx, lines: Vec<String>) -> Recipe<i32> {
     let line = from_seq(ctx, lines);
     let word = from_seq(ctx, line.split(' ').map(str::to_string));
     let word = to_lower(word);
@@ -64,7 +64,7 @@ fn count_repeated_words(ctx: &MvarCtx, lines: Vec<String>) -> anyhow::Result<i32
         repeated += 1;
     }
 
-    Ok(repeated)
+    repeated
 }
 
 #[test]

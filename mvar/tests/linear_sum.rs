@@ -1,17 +1,17 @@
-use mvar::{from_seq, mvar_entry, range, singleton, MvarCtx};
+use mvar::{from_seq, mvar_entry, range, singleton, MvarCtx, Recipe};
 
 #[mvar_entry]
-fn sum(ctx: &MvarCtx, min: i64, max: i64) -> anyhow::Result<i64> {
+fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
     let mut total = singleton(0);
     if i > 0 {
         total += i;
     }
-    Ok(total)
+    total
 }
 
 #[mvar_entry]
-fn sum_chained(ctx: &MvarCtx, min: i64, max: i64) -> anyhow::Result<i64> {
+fn sum_chained(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
     let j = from_seq(ctx, [i, i * 10]);
     let j = j + 1;
@@ -19,7 +19,7 @@ fn sum_chained(ctx: &MvarCtx, min: i64, max: i64) -> anyhow::Result<i64> {
     if j > 0 {
         total += j;
     }
-    Ok(total)
+    total
 }
 
 #[test]

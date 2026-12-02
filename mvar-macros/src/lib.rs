@@ -1,7 +1,7 @@
 //! Proc macros for the mvar dimensional programming model.
 //!
 //! - [`mvar_entry`] annotates a pipeline entry function: non-dimensional I/O,
-//!   begins the Ironbeam pipeline, and runs it before returning.
+//!   constructs an Ironbeam pipeline lazily, and returns [`Recipe`].
 //! - [`mvar`] rewrites an annotated function into an Ironbeam pipeline
 //!   (callable via [`bind`]).
 //! - [`mvar_generator`] turns a producer function returning `PCollection<T>`
@@ -25,9 +25,10 @@ use expand::{expand_entry, expand_generator, expand_mvar};
 ///
 /// An entry function:
 /// - takes `&MvarCtx` as its first parameter;
-/// - must return `Result<T, E>` (pipeline failures are propagated with `?`);
+/// - must return `Recipe<T>` (or `Recipe<T, E>`);
 /// - must not take or return dimensional (`PCollection<_>`) values;
-/// - begins a fresh Ironbeam pipeline on each call and runs it before returning;
+/// - begins a fresh Ironbeam pipeline on each call and returns a lazy
+///   `Recipe<T, E>` without running it until accessed;
 /// - may use generators (`#[mvar_generator]`) and other mvar operations in its body.
 ///
 /// Unlike [`mvar`], callers invoke the annotated function directly — no
@@ -35,14 +36,16 @@ use expand::{expand_entry, expand_generator, expand_mvar};
 ///
 /// ```ignore
 /// #[mvar_entry]
-/// fn sum(ctx: &MvarCtx, min: i64, max: i64) -> anyhow::Result<i64> {
+/// fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
 ///     let i = range(ctx, min, max);
 ///     let mut total = singleton(0);
 ///     total += i;
-///     Ok(total)
+///     total
 /// }
 ///
-/// let total = sum(&ctx, 1, 11)?; // runs the pipeline
+/// let pending = sum(&ctx, 1, 11);
+/// println!("{}", pending.explain()?);
+/// let total = pending.run()?; // runs the pipeline and caches the result
 /// ```
 #[proc_macro_attribute]
 pub fn mvar_entry(_attr: TokenStream, item: TokenStream) -> TokenStream {

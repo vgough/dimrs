@@ -1,13 +1,13 @@
-use mvar::{bind, mvar, mvar_entry, range, singleton, MvarCtx};
+use mvar::{bind, mvar, mvar_entry, range, singleton, MvarCtx, Recipe};
 
 #[mvar_entry]
-fn example(ctx: &MvarCtx, min: i64, max: i64) -> anyhow::Result<i64> {
+fn example(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
     let mut total = singleton(0);
     if i > 0 {
         total += i;
     }
-    Ok(total)
+    total
 }
 
 #[test]

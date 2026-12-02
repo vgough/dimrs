@@ -708,9 +708,11 @@ fn split_tail_return(stmts: &[Stmt]) -> Result<(Vec<&Stmt>, Expr), String> {
             let body = stmts[..stmts.len() - 1].iter().collect();
             Ok((body, (*expr).clone()))
         }
-        _ => Err(
-            "mvar function must end with a return expression (no trailing semicolon)".to_string(),
-        ),
+        _ => {
+            let body = stmts.iter().collect();
+            let unit: Expr = syn::parse_quote! { () };
+            Ok((body, unit))
+        }
     }
 }
 
@@ -902,17 +904,14 @@ fn parse_return_ident(expr: &Expr) -> Result<syn::Ident, String> {
     match expr {
         Expr::Path(path) => {
             let Some(segment) = path.path.get_ident() else {
-                return Err(
-                    "mvar function must return a simple identifier (or Ok(<ident>))".to_string(),
-                );
+                return Err("mvar function must return a simple singleton identifier".to_string());
             };
             Ok(segment.clone())
         }
-        // `Ok(total)` — required by `#[mvar_entry]` Result returns.
         Expr::Call(call) if callee_is_ok(&call.func) && call.args.len() == 1 => {
             parse_return_ident(&call.args[0])
         }
-        _ => Err("mvar function must return a simple identifier (or Ok(<ident>))".to_string()),
+        _ => Err("mvar function must return a simple singleton identifier".to_string()),
     }
 }
 
@@ -920,9 +919,7 @@ fn parse_return_idents(expr: &Expr) -> Result<Vec<syn::Ident>, String> {
     match expr {
         Expr::Path(path) => {
             let Some(segment) = path.path.get_ident() else {
-                return Err(
-                    "mvar function must return singleton identifier(s) (or Ok(...))".to_string(),
-                );
+                return Err("mvar function must return singleton identifier(s)".to_string());
             };
             Ok(vec![segment.clone()])
         }
@@ -939,7 +936,7 @@ fn parse_return_idents(expr: &Expr) -> Result<Vec<syn::Ident>, String> {
         Expr::Call(call) if callee_is_ok(&call.func) && call.args.len() == 1 => {
             parse_return_idents(&call.args[0])
         }
-        _ => Err("mvar function must return singleton identifier(s) (or Ok(...))".to_string()),
+        _ => Err("mvar function must return singleton identifier(s)".to_string()),
     }
 }
 

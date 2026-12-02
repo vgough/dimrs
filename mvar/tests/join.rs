@@ -1,18 +1,20 @@
-use mvar::{bind, from_seq, mvar, mvar_entry, scoped, select, singleton, ExecutionMode, MvarCtx};
+use mvar::{
+    bind, from_seq, mvar, mvar_entry, scoped, select, singleton, ExecutionMode, MvarCtx, Recipe,
+};
 
 #[mvar_entry]
 fn join_users_orders(
     ctx: &MvarCtx,
     users: Vec<(String, String)>,
     orders: Vec<(String, u32)>,
-) -> anyhow::Result<Vec<(String, u32)>> {
+) -> Recipe<Vec<(String, u32)>> {
     let user = from_seq(ctx, users);
     let order = from_seq(ctx, orders);
     select(user.0 == order.0);
 
     let mut out = singleton(Vec::new());
     out.push((user.1, order.1));
-    Ok(out)
+    out
 }
 
 #[mvar_entry]
@@ -20,14 +22,14 @@ fn join_and_sum(
     ctx: &MvarCtx,
     users: Vec<(String, String)>,
     orders: Vec<(String, u32)>,
-) -> anyhow::Result<u32> {
+) -> Recipe<u32> {
     let user = from_seq(ctx, users);
     let order = from_seq(ctx, orders);
     select(user.0 == order.0);
 
     let mut total = singleton(0);
     total += order.1;
-    Ok(total)
+    total
 }
 
 #[mvar_entry]
@@ -35,14 +37,14 @@ fn join_with_filter_and_conjunction(
     ctx: &MvarCtx,
     users: Vec<(String, String)>,
     orders: Vec<(String, u32)>,
-) -> anyhow::Result<Vec<(String, u32)>> {
+) -> Recipe<Vec<(String, u32)>> {
     let user = from_seq(ctx, users);
     let order = from_seq(ctx, orders);
     select(user.0 == order.0 && order.1 >= 150);
 
     let mut out = singleton(Vec::new());
     out.push((user.1, order.1));
-    Ok(out)
+    out
 }
 
 #[mvar_entry]
@@ -51,7 +53,7 @@ fn join_three_way(
     users: Vec<(u32, String)>,
     orders: Vec<(u32, String)>,
     prices: Vec<(String, u32)>,
-) -> anyhow::Result<Vec<(String, String, u32)>> {
+) -> Recipe<Vec<(String, String, u32)>> {
     let user = from_seq(ctx, users);
     let order = from_seq(ctx, orders);
     let price = from_seq(ctx, prices);
@@ -60,7 +62,7 @@ fn join_three_way(
 
     let mut out = singleton(Vec::new());
     out.push((user.1, order.1, price.1));
-    Ok(out)
+    out
 }
 
 #[mvar_entry]
@@ -69,7 +71,7 @@ fn join_three_way_single_select(
     users: Vec<(u32, String)>,
     orders: Vec<(u32, String)>,
     prices: Vec<(String, u32)>,
-) -> anyhow::Result<Vec<(String, String, u32)>> {
+) -> Recipe<Vec<(String, String, u32)>> {
     let user = from_seq(ctx, users);
     let order = from_seq(ctx, orders);
     let price = from_seq(ctx, prices);
@@ -77,7 +79,7 @@ fn join_three_way_single_select(
 
     let mut out = singleton(Vec::new());
     out.push((user.1, order.1, price.1));
-    Ok(out)
+    out
 }
 
 #[mvar_entry]
@@ -85,7 +87,7 @@ fn join_with_scoped_reduction(
     ctx: &MvarCtx,
     users: Vec<(String, String)>,
     orders: Vec<(String, u32)>,
-) -> anyhow::Result<Vec<(String, u32)>> {
+) -> Recipe<Vec<(String, u32)>> {
     let user = from_seq(ctx, users);
     let order = from_seq(ctx, orders);
     select(user.0 == order.0);
@@ -95,19 +97,16 @@ fn join_with_scoped_reduction(
 
     let mut out = singleton(Vec::new());
     out.push((user.1, spent));
-    Ok(out)
+    out
 }
 
 #[mvar_entry]
-fn select_single_dimension_filter(
-    ctx: &MvarCtx,
-    values: Vec<i32>,
-) -> anyhow::Result<Vec<i32>> {
+fn select_single_dimension_filter(ctx: &MvarCtx, values: Vec<i32>) -> Recipe<Vec<i32>> {
     let v = from_seq(ctx, values);
     select(v > 2);
     let mut out = singleton(Vec::new());
     out.push(v * 10);
-    Ok(out)
+    out
 }
 
 #[mvar]
@@ -130,7 +129,7 @@ fn join_inspect_and_count(
     ctx: &MvarCtx,
     users: Vec<(String, String)>,
     orders: Vec<(String, u32)>,
-) -> anyhow::Result<u64> {
+) -> Recipe<u64> {
     let user = from_seq(ctx, users);
     let order = from_seq(ctx, orders);
     select(user.0 == order.0);
@@ -138,7 +137,7 @@ fn join_inspect_and_count(
 
     let mut count = singleton(0);
     count += 1;
-    Ok(count)
+    count
 }
 
 fn sample_users() -> Vec<(String, String)> {

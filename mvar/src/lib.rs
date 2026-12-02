@@ -5,8 +5,8 @@
 //! possibilities. The macro rewrites sequential-looking code into an
 //! [Ironbeam](https://github.com/nhubbard/ironbeam) pipeline.
 //!
-//! - [`mvar_entry`]: top-level entry — non-dimensional I/O; begins and runs the
-//!   pipeline on each call.
+//! - [`mvar_entry`]: top-level entry — non-dimensional I/O; builds a lazy
+//!   pipeline returning [`Recipe`].
 //! - [`mvar_generator`]: builds a dimensional value from non-dimensional inputs
 //!   (e.g. [`range`]); definable by any crate.
 //! - [`mvar`]: pipeline body retained for type-checking; run via [`bind`].
@@ -18,7 +18,7 @@
 // able to resolve `::mvar` as itself.
 extern crate self as mvar;
 
-pub use ironbeam::{Element, PCollection, Pipeline};
+pub use ironbeam::{Element, Graph, JobConfig, PCollection, Pipeline, PlanDecision, PlanSummary};
 pub use mvar_macros::{bind, mvar, mvar_entry, mvar_fn, mvar_generator};
 
 #[doc(hidden)]
@@ -26,9 +26,11 @@ pub mod __private {
     pub use ironbeam::v5::prelude::*;
 }
 
+pub mod recipe;
 pub mod registry;
 pub mod stdlib;
 
+pub use recipe::Recipe;
 pub use stdlib::{from_seq, range, read_lines, scoped, select, singleton};
 
 /// Execution mode for an mvar pipeline.
@@ -39,6 +41,33 @@ pub enum ExecutionMode {
     Sequential,
     /// Run the pipeline in parallel (`collect_par`).
     Parallel,
+}
+
+impl ExecutionMode {
+    /// Builds an Ironbeam [`JobConfig`](ironbeam::JobConfig) matching this execution mode.
+    pub(crate) fn job_config(self) -> ironbeam::JobConfig {
+        match self {
+            ExecutionMode::Sequential => ironbeam::JobConfig::default(),
+            ExecutionMode::Parallel => {
+                let parallelism = std::thread::available_parallelism()
+                    .map(std::num::NonZeroUsize::get)
+                    .unwrap_or(1);
+                ironbeam::JobConfig {
+                    parallelism,
+                    ..ironbeam::JobConfig::default()
+                }
+            }
+        }
+    }
+}
+
+/// Collects a terminal Ironbeam `Output<T>` using the configured execution mode.
+pub(crate) fn collect_output<T: Element>(
+    output: &ironbeam::Output<T>,
+    mode: ExecutionMode,
+) -> anyhow::Result<Vec<T>> {
+    let (values, _handle) = ironbeam::DirectRunner.run_collect(output, &mode.job_config())?;
+    Ok(values)
 }
 
 /// Context for building and running mvar pipelines.

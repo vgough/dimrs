@@ -7,19 +7,19 @@
 //! cargo run --example wordcount
 //! ```
 
-use mvar::{from_seq, mvar_entry, read_lines, scoped, singleton, MvarCtx};
+use mvar::{from_seq, mvar_entry, read_lines, scoped, singleton, MvarCtx, Recipe};
 
 fn main() -> anyhow::Result<()> {
     let ctx = MvarCtx::new();
     let filename = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/wordcount.rs");
 
-    let (word, count) = top_word(&ctx, filename)?;
+    let (word, count) = top_word(&ctx, filename).run()?;
     println!("most common word = {word:?}, count = {count}");
     Ok(())
 }
 
 #[mvar_entry]
-fn top_word(ctx: &MvarCtx, filename: &str) -> anyhow::Result<(String, i32)> {
+fn top_word(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
     // read_lines is a generator - the output has more dimensions than the input.
     // Given a single filename, the result is a string representing all possible lines of the file.
     let line = read_lines(ctx, filename);
@@ -46,7 +46,7 @@ fn top_word(ctx: &MvarCtx, filename: &str) -> anyhow::Result<(String, i32)> {
     }
 
     // Return the reduced values - an mvar_entry can only return 0-dimensional values.
-    Ok((best, best_count))
+    (best, best_count)
 }
 
 fn to_lower(word: String) -> String {

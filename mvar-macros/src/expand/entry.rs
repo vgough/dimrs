@@ -1,19 +1,19 @@
 use crate::analyze::analyze;
 use crate::naming::{fn_module_ident, function_name_tokens, mvar_impl_ident};
-use crate::synthesize::{compile_error, synthesize};
+use crate::synthesize::{compile_error, synthesize, SynthesisMode};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{FnArg, GenericArgument, Ident, ItemFn, Pat, PathArguments, ReturnType, Type};
 
-/// Expands a `#[mvar_entry]` function into a pipeline entry point.
+/// Expands a `#[mvar_entry]` function into a lazy pipeline entry point.
 ///
-/// Unlike [`super::expand_mvar`], the public function itself begins the Ironbeam
-/// pipeline (via `enter_function`) and runs it before returning. Callers invoke
-/// the annotated function directly — `bind!` is optional.
+/// Unlike [`super::expand_mvar`], the public function constructs the Ironbeam
+/// pipeline (via `enter_function`) and returns a lazy `Recipe<T, E>`.
+/// Callers invoke the annotated function directly — `bind!` is optional.
 ///
-/// Entry functions must take `&MvarCtx` first, return `Result<T, E>` (pipeline
-/// failures are propagated with `?`), and must not accept or return
-/// `PCollection<_>` (dimensional) values.
+/// Entry functions must take `&MvarCtx` first, return `Recipe<T>` (or
+/// `Recipe<T, E>`), and must not accept or return `PCollection<_>`
+/// (dimensional) values.
 pub fn expand_entry(input: ItemFn) -> TokenStream {
     match try_expand_entry(input) {
         Ok(tokens) => tokens,
@@ -23,8 +23,8 @@ pub fn expand_entry(input: ItemFn) -> TokenStream {
 
 fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
     check_ctx_param(&input.sig)?;
-    check_result_return(&input.sig)?;
-    check_no_dimensional_io(&input.sig)?;
+    let ok_ty = extract_recipe_ok_type(&input.sig)?;
+    check_no_dimensional_io(&input.sig, &ok_ty)?;
 
     let fn_ident = &input.sig.ident;
     let fn_vis = &input.vis;
@@ -33,11 +33,12 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
     let fn_block = &input.block;
 
     let impl_body = match analyze(&input) {
-        Ok(program) => synthesize(&input, &program, true),
+        Ok(program) => synthesize(&input, &program, SynthesisMode::LazyRecipe),
         Err(message) => compile_error(&message),
     };
 
     let call_args = forward_args(&input.sig)?;
+    let ctx_ident = &call_args[0];
     let module_ident = fn_module_ident(fn_ident);
     let name_const = format_ident!("__MVAR_NAME_{}", fn_ident);
     let impl_ident = mvar_impl_ident();
@@ -49,6 +50,10 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
 
     let mut typecheck_sig = input.sig.clone();
     typecheck_sig.ident = typecheck_ident;
+    typecheck_sig.output = match &ok_ty {
+        Type::Tuple(t) if t.elems.is_empty() => ReturnType::Default,
+        _ => ReturnType::Type(Default::default(), Box::new(ok_ty)),
+    };
 
     Ok(quote! {
         #(#fn_attrs)*
@@ -57,7 +62,7 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
         }
 
         // Retained so the author's sequential body still type-checks; never
-        // called at runtime (the public function above runs the pipeline).
+        // called at runtime (the public function above builds the lazy pipeline).
         #[allow(dead_code)]
         #typecheck_sig #fn_block
 
@@ -73,7 +78,7 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
             pub const NAME: &str = #name_const;
 
             pub #impl_sig {
-                ::mvar::MvarCtx::enter_function(ctx, NAME);
+                ::mvar::MvarCtx::enter_function(#ctx_ident, NAME);
                 #impl_body
             }
         }
@@ -113,34 +118,44 @@ fn check_ctx_param(sig: &syn::Signature) -> Result<(), String> {
     }
 }
 
-fn check_result_return(sig: &syn::Signature) -> Result<(), String> {
+fn extract_recipe_ok_type(sig: &syn::Signature) -> Result<Type, String> {
     let ReturnType::Type(_, ty) = &sig.output else {
-        return Err(
-            "mvar entry must return Result<T, E> (pipeline execution can fail)".to_string(),
-        );
+        return Err("mvar entry must return Recipe<T> (or Recipe<T, E>)".to_string());
     };
 
-    if !type_is_result(ty.as_ref()) {
-        return Err(
-            "mvar entry must return Result<T, E> (pipeline execution can fail)".to_string(),
-        );
+    let Type::Path(type_path) = ty.as_ref() else {
+        return Err("mvar entry must return Recipe<T> (or Recipe<T, E>)".to_string());
+    };
+
+    let Some(seg) = type_path.path.segments.last() else {
+        return Err("mvar entry must return Recipe<T> (or Recipe<T, E>)".to_string());
+    };
+
+    if seg.ident != "Recipe" {
+        return Err("mvar entry must return Recipe<T> (or Recipe<T, E>)".to_string());
     }
 
-    Ok(())
-}
-
-fn type_is_result(ty: &Type) -> bool {
-    let Type::Path(type_path) = ty else {
-        return false;
+    let PathArguments::AngleBracketed(args) = &seg.arguments else {
+        return Err("Recipe requires at least one type argument `Recipe<T>`".to_string());
     };
-    type_path
-        .path
-        .segments
-        .last()
-        .is_some_and(|seg| seg.ident == "Result")
+
+    let type_args: Vec<Type> = args
+        .args
+        .iter()
+        .filter_map(|arg| match arg {
+            GenericArgument::Type(inner) => Some(inner.clone()),
+            _ => None,
+        })
+        .collect();
+
+    if type_args.is_empty() || type_args.len() > 2 {
+        return Err("Recipe expects one or two type arguments: `Recipe<T>` or `Recipe<T, E>`".to_string());
+    }
+
+    Ok(type_args[0].clone())
 }
 
-fn check_no_dimensional_io(sig: &syn::Signature) -> Result<(), String> {
+fn check_no_dimensional_io(sig: &syn::Signature, ok_ty: &Type) -> Result<(), String> {
     for arg in &sig.inputs {
         let FnArg::Typed(pat_type) = arg else {
             continue;
@@ -154,33 +169,12 @@ fn check_no_dimensional_io(sig: &syn::Signature) -> Result<(), String> {
         }
     }
 
-    if let ReturnType::Type(_, ty) = &sig.output {
-        // Result<PCollection<_>, _> is still dimensional output.
-        if let Type::Path(type_path) = ty.as_ref() {
-            if let Some(seg) = type_path.path.segments.last() {
-                if seg.ident == "Result" {
-                    if let PathArguments::AngleBracketed(args) = &seg.arguments {
-                        if let Some(GenericArgument::Type(ok_ty)) = args.args.first() {
-                            if type_contains_pcollection(ok_ty) {
-                                return Err(
-                                    "mvar entry cannot produce dimensional outputs (PCollection<_>); \
-                                     reduce to a scalar before returning"
-                                        .to_string(),
-                                );
-                            }
-                        }
-                    }
-                    return Ok(());
-                }
-            }
-        }
-        if type_contains_pcollection(ty.as_ref()) {
-            return Err(
-                "mvar entry cannot produce dimensional outputs (PCollection<_>); \
-                 reduce to a scalar before returning"
-                    .to_string(),
-            );
-        }
+    if type_contains_pcollection(ok_ty) {
+        return Err(
+            "mvar entry cannot produce dimensional outputs (PCollection<_>); \
+             reduce to a scalar before returning"
+                .to_string(),
+        );
     }
 
     Ok(())

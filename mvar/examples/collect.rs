@@ -4,11 +4,11 @@
 //! cargo run --example collect
 //! ```
 
-use mvar::{from_seq, mvar_entry, singleton, MvarCtx};
+use mvar::{from_seq, mvar_entry, singleton, MvarCtx, Recipe};
 
 fn main() -> anyhow::Result<()> {
     let ctx = MvarCtx::new();
-    let result = double_large(&ctx, vec![1_i32, 2, 3, 4])?;
+    let result = double_large(&ctx, vec![1_i32, 2, 3, 4]).run()?;
 
     println!("{result:?}");
     assert_eq!(result, vec![6, 8]);
@@ -16,12 +16,12 @@ fn main() -> anyhow::Result<()> {
 }
 
 #[mvar_entry]
-fn double_large(ctx: &MvarCtx, numbers: Vec<i32>) -> anyhow::Result<Vec<i32>> {
+fn double_large(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
     let value = from_seq(ctx, numbers);
     let value = value * 2;
     let mut result = singleton(Vec::new());
     if value > 4 {
         result.push(value);
     }
-    Ok(result)
+    result
 }

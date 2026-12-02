@@ -1,6 +1,6 @@
 use crate::analyze::analyze;
 use crate::naming::{fn_module_ident, function_name_tokens, mvar_impl_ident};
-use crate::synthesize::{compile_error, synthesize};
+use crate::synthesize::{compile_error, synthesize, SynthesisMode};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::ItemFn;
@@ -13,7 +13,7 @@ pub fn expand_mvar(input: ItemFn) -> TokenStream {
     let fn_block = &input.block;
 
     let impl_body = match analyze(&input) {
-        Ok(program) => synthesize(&input, &program, false),
+        Ok(program) => synthesize(&input, &program, SynthesisMode::Eager),
         Err(message) => compile_error(&message),
     };
 

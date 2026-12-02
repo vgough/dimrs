@@ -1,13 +1,15 @@
 use crate::analyze::{BindPat, MvarProgram, ProgramKind, ScopedReduction, StreamId, StreamOp};
 use crate::naming::producer_path;
+use crate::synthesize::SynthesisMode;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Expr, Signature};
 
-pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> TokenStream {
+pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -> TokenStream {
     let ctx_name = &program.ctx_name;
     let final_pat = &program.final_pat;
-    let unwrap_step = if fallible {
+    let lazy = mode == SynthesisMode::LazyRecipe;
+    let unwrap_step = if lazy {
         quote! { ? }
     } else {
         quote! { .expect("mvar pipeline build failed") }
@@ -42,24 +44,26 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
                 })#unwrap_step;
             };
 
-            if fallible {
-                quote! {
-                    {
-                        #stream_ops_tokens
-                        #scoped_tokens
-                        #filter_tokens
-                        #map_sum_tokens
-                        let __out = ::mvar::__private::ElementwiseExt::sum_globally_named(
-                            &__dim,
-                            &#ctx_name.next_key("sum_globally"),
-                        )?;
-                        let __vec = #ctx_name.collect(__out)?;
-                        let #singleton_name = __vec.into_iter().next().ok_or_else(|| {
-                            ::anyhow::anyhow!("mvar pipeline produced no elements")
-                        })?;
-                        ::core::result::Result::Ok(#return_ident)
-                    }
-                }
+            if lazy {
+                let terminal_ident = format_ident!("__out");
+                let build_tokens = quote! {
+                    #stream_ops_tokens
+                    #scoped_tokens
+                    #filter_tokens
+                    #map_sum_tokens
+                    let #terminal_ident = ::mvar::__private::ElementwiseExt::sum_globally_named(
+                        &__dim,
+                        &#ctx_name.next_key("sum_globally"),
+                    )?;
+                };
+                let extract_tokens = quote! {
+                    let __vec = __collected?;
+                    let #singleton_name = __vec.into_iter().next().ok_or_else(|| {
+                        ::anyhow::anyhow!("mvar pipeline produced no elements")
+                    })?;
+                    ::core::result::Result::Ok(#return_ident)
+                };
+                wrap_lazy_recipe(ctx_name, build_tokens, &terminal_ident, extract_tokens)
             } else {
                 let return_tokens = if matches!(sig.output, syn::ReturnType::Default) {
                     quote! {}
@@ -112,18 +116,20 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
                 })#unwrap_step;
             };
 
-            if fallible {
-                quote! {
-                    {
-                        #stream_ops_tokens
-                        #scoped_tokens
-                        #filter_tokens
-                        #map_push_tokens
-                        let mut #singleton_name = #singleton_init;
-                        #singleton_name.extend(#ctx_name.collect(__dim)?);
-                        ::core::result::Result::Ok(#return_ident)
-                    }
-                }
+            if lazy {
+                let terminal_ident = format_ident!("__dim");
+                let build_tokens = quote! {
+                    #stream_ops_tokens
+                    #scoped_tokens
+                    #filter_tokens
+                    #map_push_tokens
+                    let mut #singleton_name = #singleton_init;
+                };
+                let extract_tokens = quote! {
+                    #singleton_name.extend(__collected?);
+                    ::core::result::Result::Ok(#return_ident)
+                };
+                wrap_lazy_recipe(ctx_name, build_tokens, &terminal_ident, extract_tokens)
             } else {
                 let return_tokens = if matches!(sig.output, syn::ReturnType::Default) {
                     quote! {}
@@ -223,19 +229,21 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
                 )#unwrap_step;
             };
 
-            if fallible {
-                quote! {
-                    {
-                        #stream_ops_tokens
-                        #scoped_tokens
-                        #fold_tokens
-                        let __vec = #ctx_name.collect(__out)?;
-                        let ( #(#singleton_names,)* ) = __vec.into_iter().next().ok_or_else(|| {
-                            ::anyhow::anyhow!("mvar pipeline produced no elements")
-                        })?;
-                        ::core::result::Result::Ok(#return_expr_tokens)
-                    }
-                }
+            if lazy {
+                let terminal_ident = format_ident!("__out");
+                let build_tokens = quote! {
+                    #stream_ops_tokens
+                    #scoped_tokens
+                    #fold_tokens
+                };
+                let extract_tokens = quote! {
+                    let __vec = __collected?;
+                    let ( #(#singleton_names,)* ) = __vec.into_iter().next().ok_or_else(|| {
+                        ::anyhow::anyhow!("mvar pipeline produced no elements")
+                    })?;
+                    ::core::result::Result::Ok(#return_expr_tokens)
+                };
+                wrap_lazy_recipe(ctx_name, build_tokens, &terminal_ident, extract_tokens)
             } else {
                 let return_tokens = if matches!(sig.output, syn::ReturnType::Default) {
                     quote! {}
@@ -263,19 +271,21 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
             return_expr,
         } => {
             let pat_tokens = final_pat.to_tokens();
-            if fallible {
-                quote! {
-                    {
-                        #stream_ops_tokens
-                        let __out = __dim.map_named(&#ctx_name.next_key("map"), |__val| {
-                            let #pat_tokens = __val;
-                            #(#effects;)*
-                            0u8
-                        })?;
-                        let _ = #ctx_name.collect(__out)?;
-                        #return_expr
-                    }
-                }
+            if lazy {
+                let terminal_ident = format_ident!("__out");
+                let build_tokens = quote! {
+                    #stream_ops_tokens
+                    let #terminal_ident = __dim.map_named(&#ctx_name.next_key("map"), |__val| {
+                        let #pat_tokens = __val;
+                        #(#effects;)*
+                        0u8
+                    })?;
+                };
+                let extract_tokens = quote! {
+                    let _ = __collected?;
+                    ::core::result::Result::Ok(#return_expr)
+                };
+                wrap_lazy_recipe(ctx_name, build_tokens, &terminal_ident, extract_tokens)
             } else {
                 let return_tokens = if matches!(sig.output, syn::ReturnType::Default) {
                     quote! {}
@@ -296,6 +306,34 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, fallible: bool) -> Tok
                         #return_tokens
                     }
                 }
+            }
+        }
+    }
+}
+
+fn wrap_lazy_recipe(
+    ctx_name: &syn::Ident,
+    build_tokens: TokenStream,
+    terminal_ident: &syn::Ident,
+    extract_tokens: TokenStream,
+) -> TokenStream {
+    quote! {
+        match (|| -> ::anyhow::Result<_> {
+            #build_tokens
+            let __terminal = #terminal_ident.output(&#ctx_name.next_key("output"))?;
+            ::core::result::Result::Ok(::mvar::Recipe::from_output(
+                #ctx_name.pipeline(),
+                __terminal,
+                #ctx_name.execution_mode(),
+                move |__collected| {
+                    #extract_tokens
+                },
+            ))
+        })() {
+            ::core::result::Result::Ok(__p) => __p,
+            ::core::result::Result::Err(__err) => {
+                let __msg = __err.to_string();
+                ::mvar::Recipe::from_build_error(::core::convert::Into::into(__err), __msg)
             }
         }
     }
