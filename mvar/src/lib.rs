@@ -188,6 +188,56 @@ where
         .expect("mvar: failed to create source")
 }
 
+/// Builds a lazily-streamed `PCollection<T>` source attached to `ctx`'s
+/// pipeline.
+///
+/// Unlike [`source`], which eagerly collects an in-memory iterator into a `Vec`,
+/// `open` is only called when the pipeline executes and returns an iterator
+/// yielding elements on demand one at a time.
+///
+/// `config_digest` identifies the source configuration for Ironbeam planning
+/// and checkpointing; if empty, the generated node key is used as a fallback.
+pub fn streaming_source<T, I, E, F>(
+    ctx: &MvarCtx,
+    config_digest: impl Into<String>,
+    open: F,
+) -> PCollection<T>
+where
+    T: Element,
+    E: std::fmt::Display,
+    I: Iterator<Item = Result<T, E>> + Send + 'static,
+    F: Fn() -> Result<I, E> + Send + Sync + 'static,
+{
+    let key = ctx.next_key("source");
+    let digest = config_digest.into();
+    let digest = if digest.is_empty() {
+        key.clone()
+    } else {
+        digest
+    };
+    let err_key = key.clone();
+    ctx.pipeline()
+        .bounded_source(
+            &key,
+            ironbeam::SourceProgress {
+                stable_split_id: true,
+                replay: ironbeam::Replay::AtLeastOnce,
+                reports_event_time: false,
+            },
+            digest,
+            None,
+            move || {
+                let iter =
+                    open().map_err(|e| ironbeam::Error::io(&err_key, "mvar", e.to_string()))?;
+                let item_key = err_key.clone();
+                Ok(Box::new(iter.map(move |res| {
+                    res.map_err(|e| ironbeam::Error::io(&item_key, "mvar", e.to_string()))
+                })) as ironbeam::TypedSourceIterator<T>)
+            },
+        )
+        .expect("mvar: failed to create streaming source")
+}
+
 /// Generic closure-driven combiner used by macro-expanded reductions.
 pub struct Fold<Init, Step, Merge> {
     pub init: Init,

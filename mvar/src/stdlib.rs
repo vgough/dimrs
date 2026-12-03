@@ -5,15 +5,36 @@
 //! is special-cased by `mvar-macros`. Third-party crates can define their
 //! own generators the exact same way; see [`crate::mvar_generator`].
 
-use crate::{mvar_generator, source, Element, MvarCtx, PCollection};
+use std::io::BufRead;
 
-/// Reads lines from a file, yielding one dimensional step per line.
+use crate::{mvar_generator, source, streaming_source, Element, MvarCtx, PCollection};
+
+/// Reads lines from a file on the fly, streaming one line at a time.
+///
+/// The file is not opened until the pipeline executes; lines are read lazily
+/// through a [`std::io::BufReader`] rather than loading the entire file into
+/// memory.
 #[mvar_generator]
 pub fn read_lines(ctx: &MvarCtx, filename: &str) -> PCollection<String> {
-    let content =
-        std::fs::read_to_string(filename).expect("mvar: read_lines failed to read file");
-    let lines: Vec<String> = content.lines().map(str::to_string).collect();
-    source(ctx, lines)
+    let path = std::path::PathBuf::from(filename);
+    let digest = format!("read_lines:{filename}");
+    streaming_source(ctx, digest, move || {
+        let file = std::fs::File::open(&path).map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!("mvar: read_lines failed to open '{}': {e}", path.display()),
+            )
+        })?;
+        let path_display = path.display().to_string();
+        Ok(std::io::BufReader::new(file).lines().map(move |line| {
+            line.map_err(|e| {
+                std::io::Error::new(
+                    e.kind(),
+                    format!("mvar: read_lines failed to read '{path_display}': {e}"),
+                )
+            })
+        }))
+    })
 }
 
 /// Expands an iterator into a dimensional sequence.
