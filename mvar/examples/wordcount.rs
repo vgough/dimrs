@@ -7,7 +7,7 @@
 //! cargo run --example wordcount
 //! ```
 
-use mvar::{from_seq, mvar_entry, read_lines, scoped, singleton, MvarCtx, Recipe};
+use mvar::{from_seq, mvar_entry, read_lines, scoped, MvarCtx, Recipe};
 
 fn main() -> anyhow::Result<()> {
     let ctx = MvarCtx::new();
@@ -36,10 +36,9 @@ fn top_word(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
         count += 1;
     }
 
-    // Flatten to a singleton to get the most frequent word.
-    // Operating on the `singleton` results in a global reduction.
-    let mut best = singleton(String::new());
-    let mut best_count = singleton(0);
+    // Reduce again scoped to the input filename to get the most frequent word.
+    let mut best = scoped(&filename, String::new());
+    let mut best_count = scoped(&filename, 0);
     if count > best_count {
         best = word;
         best_count = count;

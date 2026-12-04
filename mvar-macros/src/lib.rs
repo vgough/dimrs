@@ -10,8 +10,8 @@
 //! - [`bind`] resolves an `#[mvar]` / `#[mvar_entry]` function to its generated
 //!   wrapper.
 
-mod bind;
 mod analyze;
+mod bind;
 mod expand;
 mod naming;
 mod synthesize;
@@ -38,7 +38,7 @@ use expand::{expand_entry, expand_generator, expand_mvar};
 /// #[mvar_entry]
 /// fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
 ///     let i = range(ctx, min, max);
-///     let mut total = singleton(0);
+///     let mut total = scoped(&(min, max), 0);
 ///     total += i;
 ///     total
 /// }

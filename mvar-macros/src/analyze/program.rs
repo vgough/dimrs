@@ -61,13 +61,40 @@ impl BindPat {
     }
 }
 
+/// Parsed basis argument of a `scoped(basis, initial)` call.
+#[derive(Clone)]
+pub enum ScopeBasis {
+    /// Single identifier: `&var` (`by_ref: true`) or `var` (`by_ref: false`).
+    Single { ident: Ident, by_ref: bool },
+    /// Tuple of identifiers under `&`, e.g. `&(min, max)` or `&(&users, &orders)`.
+    Tuple(Vec<Ident>),
+}
+
+impl ScopeBasis {
+    pub fn idents(&self) -> Vec<Ident> {
+        match self {
+            ScopeBasis::Single { ident, .. } => vec![ident.clone()],
+            ScopeBasis::Tuple(idents) => idents.clone(),
+        }
+    }
+}
+
+/// Records a function-scoped `scoped(basis, init)` binding so expansion can
+/// keep the retained type-check body borrow-checker-clean when parameters
+/// (e.g. `numbers: Vec<i32>`) were moved into an earlier generator.
+pub struct OuterScopeCheck {
+    pub binding_name: Ident,
+    pub basis: ScopeBasis,
+}
+
 /// Analyzed mvar program.
 pub struct MvarProgram {
     pub ctx_name: Ident,
     pub ops: Vec<StreamOp>,
     pub final_stream: StreamId,
     pub final_pat: BindPat,
-    pub scoped: Option<ScopedReduction>,
+    pub keyed: Option<KeyedReduction>,
+    pub outer_scopes: Vec<OuterScopeCheck>,
     pub kind: ProgramKind,
 }
 
@@ -119,27 +146,27 @@ pub enum StreamOp {
 
 /// Supported program shapes.
 pub enum ProgramKind {
-    /// Reduce a dimension (or scoped partial reduction) into a singleton via `+=`
-    /// (with an optional `if` filter).
+    /// Reduce a dimension (or keyed partial reduction) into a function-scoped
+    /// binding via `+=` (with an optional `if` filter).
     Sum {
-        singleton: Singleton,
+        target: ScopedBinding,
         filter: Option<Expr>,
         sum_expr: Expr,
         return_ident: Ident,
     },
-    /// Collect a dimension (or scoped partial reduction) into a singleton `Vec`
-    /// via `.push(...)` (with an optional `if` filter).
+    /// Collect a dimension (or keyed partial reduction) into a function-scoped
+    /// `Vec` binding via `.push(...)` (with an optional `if` filter).
     Collect {
-        singleton: Singleton,
+        target: ScopedBinding,
         filter: Option<Expr>,
         push_expr: Expr,
         return_ident: Ident,
     },
-    /// Conditional reduction into one or more singletons.
+    /// Conditional reduction into one or more function-scoped bindings.
     ConditionalReduce {
-        singletons: Vec<Singleton>,
+        targets: Vec<ScopedBinding>,
         cond: Expr,
-        assignments: Vec<SingletonAssign>,
+        assignments: Vec<ScopedAssign>,
         return_idents: Vec<Ident>,
     },
     /// Run side-effect statements once per dimensional value, then return a
@@ -151,7 +178,7 @@ pub enum ProgramKind {
 }
 
 /// Keyed partial reduction declared with `scoped(&basis, init)` and accumulated via `+=`.
-pub struct ScopedReduction {
+pub struct KeyedReduction {
     pub name: Ident,
     pub basis: Ident,
     pub init: Expr,
@@ -159,8 +186,8 @@ pub struct ScopedReduction {
     pub add_expr: Expr,
 }
 
-/// Assignment to a singleton inside a conditional reduction (`target = value;`).
-pub struct SingletonAssign {
+/// Assignment to a function-scoped binding inside a conditional reduction (`target = value;`).
+pub struct ScopedAssign {
     pub target: Ident,
     pub value: Expr,
 }
@@ -178,7 +205,8 @@ pub struct Dimension {
     pub args: Punctuated<Expr, Comma>,
 }
 
-pub struct Singleton {
+/// A function-scoped reduction binding declared with `scoped(&basis, init)`.
+pub struct ScopedBinding {
     pub name: Ident,
     pub init: Expr,
 }

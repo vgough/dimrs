@@ -31,7 +31,7 @@ pub mod registry;
 pub mod stdlib;
 
 pub use recipe::Recipe;
-pub use stdlib::{from_seq, range, read_lines, scoped, select, singleton};
+pub use stdlib::{from_seq, range, read_lines, scoped, select};
 
 /// Execution mode for an mvar pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -110,8 +110,8 @@ impl MvarCtx {
         self.mode
     }
 
-/// Returns the Ironbeam `Pipeline` that `#[mvar_entry]` / `#[mvar]` and
-/// `#[mvar_generator]` code attaches nodes to.
+    /// Returns the Ironbeam `Pipeline` that `#[mvar_entry]` / `#[mvar]` and
+    /// `#[mvar_generator]` code attaches nodes to.
     ///
     /// `Pipeline` is a cheap `Arc`-backed handle, so clones share the same
     /// underlying graph.
@@ -119,10 +119,10 @@ impl MvarCtx {
         self.pipeline.borrow().clone()
     }
 
-/// Returns the fully-qualified name of the `#[mvar_entry]` / `#[mvar]`
-/// function currently executing, if any.
-///
-/// Set by generated `mvar_impl` wrappers at pipeline entry.
+    /// Returns the fully-qualified name of the `#[mvar_entry]` / `#[mvar]`
+    /// function currently executing, if any.
+    ///
+    /// Set by generated `mvar_impl` wrappers at pipeline entry.
     pub fn function_name(&self) -> Option<&'static str> {
         self.function_name.get()
     }

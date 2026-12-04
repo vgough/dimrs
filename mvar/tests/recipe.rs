@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mvar::{from_seq, mvar_entry, range, select, singleton, ExecutionMode, MvarCtx, Recipe};
+use mvar::{from_seq, mvar_entry, range, scoped, select, ExecutionMode, MvarCtx, Recipe};
 
 static FOREACH_RUNS: AtomicUsize = AtomicUsize::new(0);
 static INSPECT_RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -46,7 +46,7 @@ fn lazy_foreach(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<()> {
 fn lazy_inspect_sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
     record_inspect(i);
-    let mut total = singleton(0);
+    let mut total = scoped(&(min, max), 0);
     total += i;
     total
 }
@@ -55,7 +55,7 @@ fn lazy_inspect_sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
 fn cached_sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
     record_cache(i);
-    let mut total = singleton(0);
+    let mut total = scoped(&(min, max), 0);
     total += i;
     total
 }
@@ -64,7 +64,7 @@ fn cached_sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
 fn streaming_collect(ctx: &MvarCtx, values: Vec<i32>) -> Recipe<Vec<i32>> {
     let v = from_seq(ctx, values);
     let doubled = v * 2;
-    let mut out = singleton(Vec::new());
+    let mut out = scoped(&values, Vec::new());
     out.push(doubled);
     out
 }
@@ -78,7 +78,7 @@ fn materialized_join(
     let u = from_seq(ctx, users);
     let o = from_seq(ctx, orders);
     select(u.0 == o.0);
-    let mut total = singleton(0);
+    let mut total = scoped(&(users, orders), 0);
     total += o.1;
     total
 }
@@ -87,7 +87,7 @@ fn materialized_join(
 fn failing_pipeline(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<Vec<i64>> {
     let i = range(ctx, min, max);
     let mapped = maybe_fail(i);
-    let mut out = singleton(Vec::new());
+    let mut out = scoped(&(min, max), Vec::new());
     out.push(mapped);
     out
 }
@@ -104,7 +104,7 @@ impl From<anyhow::Error> for CustomErr {
 #[mvar_entry]
 fn custom_error_sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64, CustomErr> {
     let i = range(ctx, min, max);
-    let mut total = singleton(0);
+    let mut total = scoped(&(min, max), 0);
     total += i;
     total
 }
@@ -259,14 +259,8 @@ fn result_like_api_methods_work() -> anyhow::Result<()> {
     assert_eq!(Recipe::<i32, &str>::from_ok(7).ok(), Some(7));
     assert_eq!(Recipe::<i32, &str>::from_err("bad").err(), Some("bad"));
 
-    assert_eq!(
-        Recipe::<i32, &str>::from_ok(9).expect("should be ok"),
-        9
-    );
-    assert_eq!(
-        Recipe::<i32, &str>::from_err("oops").unwrap_err(),
-        "oops"
-    );
+    assert_eq!(Recipe::<i32, &str>::from_ok(9).expect("should be ok"), 9);
+    assert_eq!(Recipe::<i32, &str>::from_err("oops").unwrap_err(), "oops");
     assert_eq!(
         Recipe::<i32, &str>::from_err("oops").expect_err("should be err"),
         "oops"
@@ -276,10 +270,7 @@ fn result_like_api_methods_work() -> anyhow::Result<()> {
         Recipe::<i32, &str>::from_err("oops").unwrap_or_else(|e| e.len() as i32),
         4
     );
-    assert_eq!(
-        Recipe::<i32, &str>::from_err("oops").unwrap_or_default(),
-        0
-    );
+    assert_eq!(Recipe::<i32, &str>::from_err("oops").unwrap_or_default(), 0);
 
     let mut seen_ok = 0;
     let p_ok = Recipe::<i32, &str>::from_ok(5).inspect(|v| seen_ok = *v);

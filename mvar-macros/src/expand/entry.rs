@@ -1,3 +1,4 @@
+use super::rewrite_typecheck_block;
 use crate::analyze::analyze;
 use crate::naming::{fn_module_ident, function_name_tokens, mvar_impl_ident};
 use crate::synthesize::{compile_error, synthesize, SynthesisMode};
@@ -30,11 +31,13 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
     let fn_vis = &input.vis;
     let fn_attrs = &input.attrs;
     let fn_sig = &input.sig;
-    let fn_block = &input.block;
 
-    let impl_body = match analyze(&input) {
-        Ok(program) => synthesize(&input, &program, SynthesisMode::LazyRecipe),
-        Err(message) => compile_error(&message),
+    let (impl_body, typecheck_block) = match analyze(&input) {
+        Ok(program) => (
+            synthesize(&input, &program, SynthesisMode::LazyRecipe),
+            rewrite_typecheck_block(&input.block, &program.outer_scopes),
+        ),
+        Err(message) => (compile_error(&message), syn::parse_quote!({ loop {} })),
     };
 
     let call_args = forward_args(&input.sig)?;
@@ -64,7 +67,7 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
         // Retained so the author's sequential body still type-checks; never
         // called at runtime (the public function above builds the lazy pipeline).
         #[allow(dead_code)]
-        #typecheck_sig #fn_block
+        #typecheck_sig #typecheck_block
 
         #[doc(hidden)]
         #[allow(non_snake_case, non_upper_case_globals)]
@@ -149,7 +152,9 @@ fn extract_recipe_ok_type(sig: &syn::Signature) -> Result<Type, String> {
         .collect();
 
     if type_args.is_empty() || type_args.len() > 2 {
-        return Err("Recipe expects one or two type arguments: `Recipe<T>` or `Recipe<T, E>`".to_string());
+        return Err(
+            "Recipe expects one or two type arguments: `Recipe<T>` or `Recipe<T, E>`".to_string(),
+        );
     }
 
     Ok(type_args[0].clone())
@@ -191,13 +196,17 @@ fn type_contains_pcollection(ty: &Type) -> bool {
             {
                 return true;
             }
-            type_path.path.segments.iter().any(|seg| match &seg.arguments {
-                PathArguments::AngleBracketed(args) => args.args.iter().any(|arg| match arg {
-                    GenericArgument::Type(inner) => type_contains_pcollection(inner),
+            type_path
+                .path
+                .segments
+                .iter()
+                .any(|seg| match &seg.arguments {
+                    PathArguments::AngleBracketed(args) => args.args.iter().any(|arg| match arg {
+                        GenericArgument::Type(inner) => type_contains_pcollection(inner),
+                        _ => false,
+                    }),
                     _ => false,
-                }),
-                _ => false,
-            })
+                })
         }
         Type::Reference(r) => type_contains_pcollection(r.elem.as_ref()),
         Type::Tuple(t) => t.elems.iter().any(type_contains_pcollection),

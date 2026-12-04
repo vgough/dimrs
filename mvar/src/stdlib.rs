@@ -54,14 +54,14 @@ pub fn range(ctx: &MvarCtx, min: i64, max: i64) -> PCollection<i64> {
 
 /// Defines a scoped reduction variable grouped by `basis`.
 ///
+/// When `basis` is a dimensional variable, this defines a keyed partial
+/// reduction grouped by unique values of `basis`. When `basis` is a function
+/// parameter (or tuple of parameters), this defines a function-scoped reduction
+/// over the entire call.
+///
 /// Placeholder: returns `initial` unchanged.
-pub fn scoped<T>(_basis: &impl std::any::Any, initial: T) -> T {
+pub fn scoped<B: ?Sized, T>(_basis: &B, initial: T) -> T {
     initial
-}
-
-/// Lifts a zero-dimensional scalar into the mvar program.
-pub fn singleton<T>(value: T) -> T {
-    value
 }
 
 /// Constrains dimensional combinations to those satisfying `cond`.

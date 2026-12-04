@@ -1,3 +1,4 @@
+use super::rewrite_typecheck_block;
 use crate::analyze::analyze;
 use crate::naming::{fn_module_ident, function_name_tokens, mvar_impl_ident};
 use crate::synthesize::{compile_error, synthesize, SynthesisMode};
@@ -10,11 +11,13 @@ pub fn expand_mvar(input: ItemFn) -> TokenStream {
     let fn_vis = &input.vis;
     let fn_attrs = &input.attrs;
     let fn_sig = &input.sig;
-    let fn_block = &input.block;
 
-    let impl_body = match analyze(&input) {
-        Ok(program) => synthesize(&input, &program, SynthesisMode::Eager),
-        Err(message) => compile_error(&message),
+    let (impl_body, typecheck_block) = match analyze(&input) {
+        Ok(program) => (
+            synthesize(&input, &program, SynthesisMode::Eager),
+            rewrite_typecheck_block(&input.block, &program.outer_scopes),
+        ),
+        Err(message) => (compile_error(&message), syn::parse_quote!({ loop {} })),
     };
 
     let module_ident = fn_module_ident(fn_ident);
@@ -28,7 +31,7 @@ pub fn expand_mvar(input: ItemFn) -> TokenStream {
     quote! {
         #[allow(dead_code)]
         #(#fn_attrs)*
-        #fn_vis #fn_sig #fn_block
+        #fn_vis #fn_sig #typecheck_block
 
         #[doc(hidden)]
         #[allow(non_snake_case, non_upper_case_globals)]

@@ -4,7 +4,7 @@
 //! cargo run --example collect
 //! ```
 
-use mvar::{from_seq, mvar_entry, singleton, MvarCtx, Recipe};
+use mvar::{from_seq, mvar_entry, scoped, MvarCtx, Recipe};
 
 fn main() -> anyhow::Result<()> {
     let ctx = MvarCtx::new();
@@ -19,7 +19,7 @@ fn main() -> anyhow::Result<()> {
 fn double_large(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
     let value = from_seq(ctx, numbers);
     let value = value * 2;
-    let mut result = singleton(Vec::new());
+    let mut result = scoped(&numbers, Vec::new());
     if value > 4 {
         result.push(value);
     }

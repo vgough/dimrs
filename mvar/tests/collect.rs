@@ -1,10 +1,10 @@
-use mvar::{bind, from_seq, mvar, mvar_entry, scoped, singleton, MvarCtx, Recipe};
+use mvar::{bind, from_seq, mvar, mvar_entry, scoped, MvarCtx, Recipe};
 
 #[mvar_entry]
 fn double_large(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
     let value = from_seq(ctx, numbers);
     let value = value * 2;
-    let mut result = singleton(Vec::new());
+    let mut result = scoped(&numbers, Vec::new());
     if value > 4 {
         result.push(value);
     }
@@ -14,7 +14,7 @@ fn double_large(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
 #[mvar_entry]
 fn double_all(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
     let value = from_seq(ctx, numbers);
-    let mut result = singleton(Vec::new());
+    let mut result = scoped(&numbers, Vec::new());
     result.push(value * 2);
     result
 }
@@ -23,7 +23,7 @@ fn double_all(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
 fn bound_double_large(ctx: &MvarCtx, numbers: Vec<i32>) -> Vec<i32> {
     let value = from_seq(ctx, numbers);
     let value = value * 2;
-    let mut result = singleton(Vec::new());
+    let mut result = scoped(&numbers, Vec::new());
     if value > 4 {
         result.push(value);
     }
@@ -36,7 +36,7 @@ fn frequent_words(ctx: &MvarCtx, words: Vec<String>) -> Recipe<Vec<(String, i32)
     let mut count = scoped(&word, 0);
     count += 1;
 
-    let mut result = singleton(Vec::new());
+    let mut result = scoped(&words, Vec::new());
     if count > 1 {
         result.push((word, count));
     }
@@ -87,8 +87,5 @@ fn collect_with_scoped_reduction() {
     )
     .unwrap();
     result.sort();
-    assert_eq!(
-        result,
-        vec![("a".to_string(), 3), ("b".to_string(), 2)]
-    );
+    assert_eq!(result, vec![("a".to_string(), 3), ("b".to_string(), 2)]);
 }

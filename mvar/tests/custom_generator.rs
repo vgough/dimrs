@@ -2,9 +2,7 @@
 //! itself — with no changes to the `mvar` crate. `evens` below is a
 //! completely ordinary use of the public `#[mvar_generator]` mechanism.
 
-use mvar::{
-    mvar_entry, mvar_generator, registry, singleton, source, MvarCtx, PCollection, Recipe,
-};
+use mvar::{mvar_entry, mvar_generator, registry, scoped, source, MvarCtx, PCollection, Recipe};
 
 /// A user-defined generator yielding every even integer in `[min, max)`.
 #[mvar_generator]
@@ -15,7 +13,7 @@ fn evens(ctx: &MvarCtx, min: i64, max: i64) -> PCollection<i64> {
 #[mvar_entry]
 fn sum_evens(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = evens(ctx, min, max);
-    let mut total = singleton(0);
+    let mut total = scoped(&(min, max), 0);
     total += i;
     total
 }
@@ -30,7 +28,7 @@ fn custom_generator_drives_an_mvar_pipeline() {
 #[mvar_entry]
 fn sum_large_evens(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = evens(ctx, min, max);
-    let mut total = singleton(0);
+    let mut total = scoped(&(min, max), 0);
     if i > 4 {
         total += i;
     }

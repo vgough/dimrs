@@ -7,13 +7,13 @@
 //! cargo run -p mvar --example explain_pipeline
 //! ```
 
-use mvar::{from_seq, mvar_entry, scoped, select, singleton, JobConfig, MvarCtx, Recipe};
+use mvar::{from_seq, mvar_entry, scoped, select, JobConfig, MvarCtx, Recipe};
 
 #[mvar_entry]
 fn elementwise(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
     let value = from_seq(ctx, numbers);
     let value = value * 2;
-    let mut result = singleton(Vec::new());
+    let mut result = scoped(&numbers, Vec::new());
     if value % 3 == 0 {
         result.push(value);
     }
@@ -26,7 +26,7 @@ fn fruit_counts(ctx: &MvarCtx, fruit: Vec<String>) -> Recipe<Vec<(String, i32)>>
     let mut count = scoped(&name, 0);
     count += 1;
 
-    let mut result = singleton(Vec::new());
+    let mut result = scoped(&fruit, Vec::new());
     result.push((name, count));
     result
 }
@@ -39,7 +39,7 @@ fn fused_pipeline(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<(i32, i32)>> {
     let value = value + 10;
     select(value % 5 == 0);
 
-    let mut result = singleton(Vec::new());
+    let mut result = scoped(&numbers, Vec::new());
     result.push((value / 100, value));
     result
 }

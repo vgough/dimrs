@@ -1,9 +1,9 @@
-use mvar::{from_seq, mvar_entry, range, singleton, MvarCtx, Recipe};
+use mvar::{from_seq, mvar_entry, range, scoped, MvarCtx, Recipe};
 
 #[mvar_entry]
 fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
-    let mut total = singleton(0);
+    let mut total = scoped(&(min, max), 0);
     if i > 0 {
         total += i;
     }
@@ -15,10 +15,18 @@ fn sum_chained(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
     let j = from_seq(ctx, [i, i * 10]);
     let j = j + 1;
-    let mut total = singleton(0);
+    let mut total = scoped(&(min, max), 0);
     if j > 0 {
         total += j;
     }
+    total
+}
+
+#[mvar_entry]
+fn sum_ctx_only(ctx: &MvarCtx) -> Recipe<i64> {
+    let i = range(ctx, 1, 6);
+    let mut total = scoped(&ctx, 0);
+    total += i;
     total
 }
 
@@ -47,4 +55,10 @@ fn sum_chained_and_mapped_dimensions() {
     // i = 2 -> j in [2, 20] -> mapped [3, 21] = 24
     // total = 37
     assert_eq!(sum_chained(&ctx, 1, 3).unwrap(), 37);
+}
+
+#[test]
+fn sum_scoped_to_ctx_only() {
+    let ctx = MvarCtx::new();
+    assert_eq!(sum_ctx_only(&ctx).unwrap(), 15);
 }

@@ -92,7 +92,9 @@ fn check_ctx_param(sig: &syn::Signature) -> Result<(), String> {
         .ok_or_else(|| "mvar generator must have at least one parameter".to_string())?;
 
     let FnArg::Typed(pat_type) = first else {
-        return Err("mvar generator must take &MvarCtx as its first parameter, not self".to_string());
+        return Err(
+            "mvar generator must take &MvarCtx as its first parameter, not self".to_string(),
+        );
     };
 
     let Type::Reference(type_ref) = pat_type.ty.as_ref() else {
@@ -125,7 +127,9 @@ fn ctx_param_ident(sig: &syn::Signature) -> Result<Ident, String> {
         .ok_or_else(|| "mvar generator must have at least one parameter".to_string())?;
 
     let FnArg::Typed(pat_type) = first else {
-        return Err("mvar generator must take &MvarCtx as its first parameter, not self".to_string());
+        return Err(
+            "mvar generator must take &MvarCtx as its first parameter, not self".to_string(),
+        );
     };
 
     match pat_type.pat.as_ref() {

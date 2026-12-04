@@ -1,6 +1,4 @@
-use mvar::{
-    bind, from_seq, mvar, mvar_entry, scoped, singleton, ExecutionMode, MvarCtx, Recipe,
-};
+use mvar::{bind, from_seq, mvar, mvar_entry, scoped, ExecutionMode, MvarCtx, Recipe};
 
 fn to_lower(word: String) -> String {
     word.to_lowercase()
@@ -17,8 +15,8 @@ fn top_word_from_lines(ctx: &MvarCtx, lines: Vec<String>) -> Recipe<(String, i32
         count += 1;
     }
 
-    let mut best = singleton(String::new());
-    let mut best_count = singleton(0);
+    let mut best = scoped(&lines, String::new());
+    let mut best_count = scoped(&lines, 0);
     if count > best_count {
         best = word;
         best_count = count;
@@ -38,8 +36,8 @@ fn top_word_bound(ctx: &MvarCtx, lines: Vec<String>) -> (String, i32) {
         count += 1;
     }
 
-    let mut best = singleton(String::new());
-    let mut best_count = singleton(0);
+    let mut best = scoped(&lines, String::new());
+    let mut best_count = scoped(&lines, 0);
     if count > best_count {
         best = word;
         best_count = count;
@@ -59,7 +57,7 @@ fn count_repeated_words(ctx: &MvarCtx, lines: Vec<String>) -> Recipe<i32> {
         count += 1;
     }
 
-    let mut repeated = singleton(0);
+    let mut repeated = scoped(&lines, 0);
     if count > 1 {
         repeated += 1;
     }
@@ -97,7 +95,7 @@ fn wordcount_works_with_mvar_bind() {
 }
 
 #[test]
-fn scoped_reduction_into_singleton_sum() {
+fn nested_scoped_reduction_sum() {
     let ctx = MvarCtx::new();
     let lines = vec![
         "one two two".to_string(),

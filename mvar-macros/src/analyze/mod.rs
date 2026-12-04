@@ -1,8 +1,8 @@
 mod program;
 
 pub use program::{
-    BindPat, Dimension, MvarProgram, ProgramKind, ScopedReduction, Singleton, SingletonAssign,
-    StreamId, StreamOp,
+    BindPat, Dimension, KeyedReduction, MvarProgram, OuterScopeCheck, ProgramKind, ScopeBasis,
+    ScopedAssign, ScopedBinding, StreamId, StreamOp,
 };
 
 use syn::{BinOp, Block, Expr, ItemFn, Pat, Stmt};
@@ -15,38 +15,57 @@ struct ActiveStream {
 
 /// Analyzes an `#[mvar]` / `#[mvar_entry]` function body into a supported-program IR.
 pub fn analyze(input: &ItemFn) -> Result<MvarProgram, String> {
-    let ctx_name = extract_ctx_param(&input.sig)?;
-    analyze_block(&ctx_name, &input.block)
+    let (ctx_name, fn_params) = extract_fn_params(&input.sig)?;
+    analyze_block(&ctx_name, &fn_params, &input.block)
 }
 
-fn extract_ctx_param(sig: &syn::Signature) -> Result<syn::Ident, String> {
-    let first = sig
-        .inputs
-        .first()
-        .ok_or_else(|| "mvar function must have at least one parameter".to_string())?;
-
-    match first {
-        syn::FnArg::Receiver(_) => {
-            Err("mvar function must take MvarCtx as its first parameter, not self".to_string())
+fn extract_fn_params(sig: &syn::Signature) -> Result<(syn::Ident, Vec<syn::Ident>), String> {
+    let mut params = Vec::with_capacity(sig.inputs.len());
+    for (idx, arg) in sig.inputs.iter().enumerate() {
+        match arg {
+            syn::FnArg::Receiver(_) => {
+                return Err(if idx == 0 {
+                    "mvar function must take MvarCtx as its first parameter, not self"
+                } else {
+                    "mvar function must not take self"
+                }
+                .to_string());
+            }
+            syn::FnArg::Typed(pat_type) => match &*pat_type.pat {
+                Pat::Ident(pat) => params.push(pat.ident.clone()),
+                // Non-identifier patterns cannot be scope bases; only ctx must be an ident.
+                _ if idx == 0 => {
+                    return Err(
+                        "mvar function ctx parameter must be a simple identifier".to_string()
+                    );
+                }
+                _ => {}
+            },
         }
-        syn::FnArg::Typed(pat_type) => match &*pat_type.pat {
-            Pat::Ident(pat) => Ok(pat.ident.clone()),
-            _ => Err("mvar function ctx parameter must be a simple identifier".to_string()),
-        },
     }
+    let ctx_name = params
+        .first()
+        .cloned()
+        .ok_or_else(|| "mvar function must have at least one parameter".to_string())?;
+    Ok((ctx_name, params))
 }
 
-fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, String> {
+fn analyze_block(
+    ctx_name: &syn::Ident,
+    fn_params: &[syn::Ident],
+    block: &Block,
+) -> Result<MvarProgram, String> {
     let (body_stmts, return_expr) = split_tail_return(&block.stmts)?;
 
     let mut next_stream_id: usize = 0;
     let mut active_streams: Vec<ActiveStream> = Vec::new();
     let mut ops: Vec<StreamOp> = Vec::new();
-    let mut scoped_decl: Option<(syn::Ident, syn::Ident, Expr)> = None;
-    let mut scoped_filter: Option<Expr> = None;
-    let mut scoped_add_expr: Option<Expr> = None;
-    let mut singletons: Vec<Singleton> = Vec::new();
-    let mut singleton_if: Option<syn::ExprIf> = None;
+    let mut keyed_decl: Option<(syn::Ident, syn::Ident, Expr)> = None;
+    let mut keyed_filter: Option<Expr> = None;
+    let mut keyed_add_expr: Option<Expr> = None;
+    let mut outer_bindings: Vec<ScopedBinding> = Vec::new();
+    let mut outer_scopes: Vec<OuterScopeCheck> = Vec::new();
+    let mut outer_if: Option<syn::ExprIf> = None;
     let mut sum_expr: Option<Expr> = None;
     let mut push_expr: Option<Expr> = None;
     let mut effects: Vec<Expr> = Vec::new();
@@ -69,8 +88,8 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                 };
 
                 if is_ctx_first_call(&init.expr, ctx_name) {
-                    if scoped_decl.is_some()
-                        || !singletons.is_empty()
+                    if keyed_decl.is_some()
+                        || !outer_bindings.is_empty()
                         || sum_expr.is_some()
                         || push_expr.is_some()
                     {
@@ -117,16 +136,12 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                             );
                         }
                     }
+                } else if callee_is(&init.expr, "singleton") {
+                    return Err(format!(
+                        "`singleton(...)` was removed; bind `{}` with `scoped(&(params...), init)` instead",
+                        pat.ident
+                    ));
                 } else if callee_is(&init.expr, "scoped") {
-                    if !singletons.is_empty() {
-                        return Err(
-                            "scoped(...) binding must appear before singleton(...)"
-                                .to_string(),
-                        );
-                    }
-                    if scoped_decl.is_some() {
-                        return Err("only one scoped(...) binding is supported".to_string());
-                    }
                     if active_streams.is_empty() {
                         return Err(
                             "scoped(...) binding must appear after a dimensional binding"
@@ -139,27 +154,79 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                                 .to_string(),
                         );
                     }
-                    flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
-                    let active_pat = &active_streams[0].pat;
                     let (basis, init_expr) = parse_scoped(&init.expr)?;
-                    if !active_pat.contains(&basis) {
+                    let active_pat = &active_streams[0].pat;
+                    let basis_idents = basis.idents();
+
+                    if let Some(id) = basis_idents
+                        .iter()
+                        .find(|id| active_pat.contains(id) && fn_params.contains(id))
+                    {
                         return Err(format!(
-                            "scoped(...) basis `{basis}` must match an active dimensional binding"
+                            "scoped(...) basis `{id}` is ambiguous: it is both a dimensional binding and a function parameter; rename the dimensional binding"
                         ));
                     }
-                    scoped_decl = Some((pat.ident.clone(), basis, init_expr));
-                } else if callee_is(&init.expr, "singleton") {
-                    if singleton_if.is_some() || sum_expr.is_some() || push_expr.is_some() {
-                        return Err(
-                            "singleton(...) bindings must appear before singleton accumulation"
-                                .to_string(),
-                        );
+
+                    if basis_idents.iter().any(|id| active_pat.contains(id)) {
+                        match &basis {
+                            ScopeBasis::Single { ident, .. } if active_pat.contains(ident) => {
+                                if !outer_bindings.is_empty() {
+                                    return Err(
+                                        "dimensional scoped(...) binding must appear before outer scoped(...) reduction"
+                                            .to_string(),
+                                    );
+                                }
+                                if keyed_decl.is_some() {
+                                    return Err(
+                                        "only one dimensional scoped(...) binding is supported"
+                                            .to_string(),
+                                    );
+                                }
+                                flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
+                                keyed_decl = Some((pat.ident.clone(), ident.clone(), init_expr));
+                            }
+                            _ => {
+                                return Err(
+                                    "dimensional scoped(...) currently supports a single dimensional variable as basis"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                    } else {
+                        for id in &basis_idents {
+                            if !fn_params.contains(id) {
+                                return Err(format!(
+                                    "scoped(...) basis `{id}` must be an active dimensional binding or a function parameter"
+                                ));
+                            }
+                        }
+                        if outer_if.is_some() || sum_expr.is_some() || push_expr.is_some() {
+                            return Err(
+                                "scoped(...) bindings must appear before reduction accumulation"
+                                    .to_string(),
+                            );
+                        }
+                        if !outer_scopes.is_empty()
+                            && outer_scopes[0].basis.idents() != basis_idents
+                        {
+                            return Err(
+                                "multiple outer scoped(...) bindings in the same reduction must share the same scope basis"
+                                    .to_string(),
+                            );
+                        }
+                        flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
+                        outer_bindings.push(ScopedBinding {
+                            name: pat.ident.clone(),
+                            init: init_expr,
+                        });
+                        outer_scopes.push(OuterScopeCheck {
+                            binding_name: pat.ident.clone(),
+                            basis,
+                        });
                     }
-                    flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
-                    singletons.push(parse_singleton(&pat.ident, &init.expr)?);
                 } else if !active_streams.is_empty()
-                    && scoped_decl.is_none()
-                    && singletons.is_empty()
+                    && keyed_decl.is_none()
+                    && outer_bindings.is_empty()
                     && sum_expr.is_none()
                     && push_expr.is_none()
                 {
@@ -182,7 +249,7 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                         }
                         [] => {
                             return Err(format!(
-                                "unsupported let binding `{}`: expected a generator(ctx, ...), derived dimensional expression, scoped(...), or singleton(...)",
+                                "unsupported let binding `{}`: expected a generator(ctx, ...), derived dimensional expression, or scoped(...)",
                                 pat.ident
                             ));
                         }
@@ -195,7 +262,7 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                     }
                 } else {
                     return Err(format!(
-                        "unsupported let binding `{}`: expected a generator(ctx, ...) or singleton(...)",
+                        "unsupported let binding `{}`: expected a generator(ctx, ...) or scoped(...)",
                         pat.ident
                     ));
                 }
@@ -203,46 +270,48 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
             Stmt::Expr(Expr::If(if_expr), _) => {
                 if !effects.is_empty() {
                     return Err(
-                        "cannot mix foreach side-effects with conditional reduction".to_string(),
+                        "cannot mix foreach side-effects with conditional reduction".to_string()
                     );
                 }
-                if let Some((scoped_name, _, _)) = &scoped_decl {
-                    if singletons.is_empty() {
-                        if scoped_filter.is_some() || scoped_add_expr.is_some() {
+                if let Some((keyed_name, _, _)) = &keyed_decl {
+                    if outer_bindings.is_empty() {
+                        if keyed_filter.is_some() || keyed_add_expr.is_some() {
                             return Err(
                                 "only one accumulation statement is supported for scoped(...)"
                                     .to_string(),
                             );
                         }
-                        scoped_filter = Some((*if_expr.cond).clone());
-                        scoped_add_expr = Some(parse_assign_add_target_from_block(
+                        if if_expr.else_branch.is_some() {
+                            return Err("if-guard in scoped reduction cannot have an else branch"
+                                .to_string());
+                        }
+                        keyed_filter = Some((*if_expr.cond).clone());
+                        keyed_add_expr = Some(parse_assign_add_target_from_block(
                             &if_expr.then_branch,
-                            scoped_name,
+                            keyed_name,
                         )?);
                         continue;
                     }
                 }
-                if singletons.is_empty() {
+                if outer_bindings.is_empty() {
+                    return Err("if-guards are only supported with scoped reduction".to_string());
+                }
+                if outer_if.is_some() || sum_expr.is_some() || push_expr.is_some() {
                     return Err(
-                        "if-guards are only supported with scoped or singleton reduction"
-                            .to_string(),
+                        "only one if-guard is supported in outer scoped reduction".to_string()
                     );
                 }
-                if singleton_if.is_some() || sum_expr.is_some() || push_expr.is_some() {
-                    return Err("only one singleton if-guard is supported".to_string());
-                }
-                singleton_if = Some(if_expr.clone());
+                outer_if = Some(if_expr.clone());
             }
             Stmt::Expr(expr, _) => {
                 if callee_is(expr, "select") {
-                    if scoped_decl.is_some()
-                        || !singletons.is_empty()
+                    if keyed_decl.is_some()
+                        || !outer_bindings.is_empty()
                         || sum_expr.is_some()
                         || push_expr.is_some()
                     {
                         return Err(
-                            "select(...) must appear before reduction statements"
-                                .to_string(),
+                            "select(...) must appear before reduction statements".to_string()
                         );
                     }
                     flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
@@ -250,10 +319,10 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                     apply_select(&cond, &mut active_streams, &mut ops, &mut next_stream_id)?;
                     continue;
                 }
-                if let Some((scoped_name, _, _)) = &scoped_decl {
-                    if singletons.is_empty() {
-                        if scoped_add_expr.is_none() {
-                            scoped_add_expr = Some(parse_assign_add_target(expr, scoped_name)?);
+                if let Some((keyed_name, _, _)) = &keyed_decl {
+                    if outer_bindings.is_empty() {
+                        if keyed_add_expr.is_none() {
+                            keyed_add_expr = Some(parse_assign_add_target(expr, keyed_name)?);
                             continue;
                         } else {
                             return Err(
@@ -263,45 +332,40 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                         }
                     }
                 }
-                if !singletons.is_empty()
-                    || singleton_if.is_some()
+                if !outer_bindings.is_empty()
+                    || outer_if.is_some()
                     || sum_expr.is_some()
                     || push_expr.is_some()
                 {
-                    if singletons.len() == 1
+                    if outer_bindings.len() == 1
                         && sum_expr.is_none()
                         && push_expr.is_none()
-                        && singleton_if.is_none()
+                        && outer_if.is_none()
                     {
-                        if let Ok(pushed) = parse_push(expr, &singletons[0].name) {
+                        if let Ok(pushed) = parse_push(expr, &outer_bindings[0].name) {
                             push_expr = Some(pushed);
                         } else {
-                            sum_expr = Some(parse_assign_add(expr)?);
+                            sum_expr =
+                                Some(parse_assign_add_target(expr, &outer_bindings[0].name)?);
                         }
                     } else {
                         return Err("unsupported statement in mvar function body".to_string());
                     }
                 } else if matches!(expr, Expr::Binary(bin) if matches!(bin.op, BinOp::AddAssign(_)))
                 {
-                    return Err(
-                        "+= accumulation requires a scoped(...) or singleton(...) binding"
-                            .to_string(),
-                    );
+                    return Err("+= accumulation requires a scoped(...) binding".to_string());
                 } else {
                     effects.push((*expr).clone());
                 }
             }
             Stmt::Macro(mac) => {
-                if scoped_decl.is_some()
-                    || !singletons.is_empty()
-                    || singleton_if.is_some()
+                if keyed_decl.is_some()
+                    || !outer_bindings.is_empty()
+                    || outer_if.is_some()
                     || sum_expr.is_some()
                     || push_expr.is_some()
                 {
-                    return Err(
-                        "cannot mix foreach side-effects with scoped or singleton reduction"
-                            .to_string(),
-                    );
+                    return Err("cannot mix foreach side-effects with scoped reduction".to_string());
                 }
                 // Re-wrap as an expression so synthesis can emit `#effect;` uniformly.
                 effects.push(Expr::Macro(syn::ExprMacro {
@@ -330,65 +394,71 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
     let final_stream = final_active.id;
     let final_pat = final_active.pat;
 
-    let scoped = if let Some((name, basis, init)) = scoped_decl {
-        let add_expr = scoped_add_expr
+    let keyed = if let Some((name, basis, init)) = keyed_decl {
+        let add_expr = keyed_add_expr
             .ok_or_else(|| format!("scoped binding `{name}` must be accumulated via +="))?;
-        if let Some(pred) = &scoped_filter {
+        if let Some(pred) = &keyed_filter {
             if !expr_references_pat(pred, &final_pat) {
-                return Err("scoped if-guard must reference an active dimensional binding".to_string());
+                return Err(
+                    "scoped if-guard must reference an active dimensional binding".to_string(),
+                );
             }
         }
-        Some(ScopedReduction {
+        Some(KeyedReduction {
             name,
             basis,
             init,
-            filter: scoped_filter,
+            filter: keyed_filter,
             add_expr,
         })
     } else {
         None
     };
 
-    let kind = if !singletons.is_empty() {
+    let kind = if !outer_bindings.is_empty() {
         if !effects.is_empty() {
-            return Err("cannot mix foreach side-effects with singleton reduction".to_string());
+            return Err("cannot mix foreach side-effects with scoped reduction".to_string());
         }
 
-        // Check whether this is a single-singleton `.push(...)` collect, a
-        // single-singleton `+=` sum, or a conditional `=` reduction.
-        let is_collect = singletons.len() == 1
+        // Check whether this is a single-binding `.push(...)` collect, a
+        // single-binding `+=` sum, or a conditional `=` reduction.
+        let is_collect = outer_bindings.len() == 1
             && (push_expr.is_some()
                 || matches!(
-                    &singleton_if,
+                    &outer_if,
                     Some(if_expr)
-                        if parse_push_from_block(&if_expr.then_branch, &singletons[0].name).is_ok()
+                        if parse_push_from_block(&if_expr.then_branch, &outer_bindings[0].name).is_ok()
                 ));
-        let is_sum = singletons.len() == 1
+        let is_sum = outer_bindings.len() == 1
             && !is_collect
-            && match &singleton_if {
+            && match &outer_if {
                 None => true,
-                Some(if_expr) => parse_assign_add_from_block(&if_expr.then_branch).is_ok(),
+                Some(if_expr) => parse_assign_add_target_from_block(
+                    &if_expr.then_branch,
+                    &outer_bindings[0].name,
+                )
+                .is_ok(),
             };
 
         if is_collect || is_sum {
-            let singleton = singletons.into_iter().next().unwrap();
+            let target = outer_bindings.into_iter().next().unwrap();
             let return_ident = parse_return_ident(&return_expr)?;
-            if return_ident != singleton.name {
+            if return_ident != target.name {
                 return Err(
-                    "mvar function must return the singleton binding (or Ok(<singleton>))"
+                    "mvar function must return the scoped reduction binding (or Ok(<binding>))"
                         .to_string(),
                 );
             }
 
-            let filter = if let Some(if_expr) = &singleton_if {
+            let filter = if let Some(if_expr) = &outer_if {
                 if if_expr.else_branch.is_some() {
                     return Err(
-                        "if-guard in singleton reduction cannot have an else branch".to_string(),
+                        "if-guard in scoped reduction cannot have an else branch".to_string()
                     );
                 }
                 let pred = (*if_expr.cond).clone();
                 let refs_dim = expr_references_pat(&pred, &final_pat)
-                    || scoped
+                    || keyed
                         .as_ref()
                         .is_some_and(|s| expr_references_ident(&pred, &s.name));
                 if !refs_dim {
@@ -400,21 +470,21 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
             };
 
             if is_collect {
-                let push_expr = if let Some(if_expr) = &singleton_if {
-                    parse_push_from_block(&if_expr.then_branch, &singleton.name)?
+                let push_expr = if let Some(if_expr) = &outer_if {
+                    parse_push_from_block(&if_expr.then_branch, &target.name)?
                 } else {
                     push_expr.expect("checked is_collect")
                 };
 
                 ProgramKind::Collect {
-                    singleton,
+                    target,
                     filter,
                     push_expr,
                     return_ident,
                 }
             } else {
-                let sum_expr = if let Some(if_expr) = &singleton_if {
-                    parse_assign_add_from_block(&if_expr.then_branch)?
+                let sum_expr = if let Some(if_expr) = &outer_if {
+                    parse_assign_add_target_from_block(&if_expr.then_branch, &target.name)?
                 } else if let Some(expr) = sum_expr {
                     expr
                 } else if let BindPat::Ident(dim) = &final_pat {
@@ -431,41 +501,45 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
                 };
 
                 ProgramKind::Sum {
-                    singleton,
+                    target,
                     filter,
                     sum_expr,
                     return_ident,
                 }
             }
         } else {
-            let if_expr = singleton_if.ok_or_else(|| {
-                "multiple singletons require an `if <cond> { ... }` reduction block".to_string()
+            let if_expr = outer_if.ok_or_else(|| {
+                "multiple scoped bindings require an `if <cond> { ... }` reduction block"
+                    .to_string()
             })?;
-            let assignments = parse_singleton_assignments(&if_expr.then_branch, &singletons)?;
+            if if_expr.else_branch.is_some() {
+                return Err("if-guard in scoped reduction cannot have an else branch".to_string());
+            }
+            let assignments = parse_scoped_assignments(&if_expr.then_branch, &outer_bindings)?;
             let return_idents = parse_return_idents(&return_expr)?;
-            if return_idents.len() != singletons.len()
+            if return_idents.len() != outer_bindings.len()
                 || return_idents
                     .iter()
-                    .zip(&singletons)
+                    .zip(&outer_bindings)
                     .any(|(ret, s)| ret != &s.name)
             {
                 return Err(
-                    "mvar function return expression must match the declared singleton bindings"
+                    "mvar function return expression must match the declared scoped bindings"
                         .to_string(),
                 );
             }
 
             ProgramKind::ConditionalReduce {
-                singletons,
+                targets: outer_bindings,
                 cond: (*if_expr.cond).clone(),
                 assignments,
                 return_idents,
             }
         }
     } else {
-        if scoped.is_some() {
+        if keyed.is_some() {
             return Err(
-                "scoped(...) reduction must be reduced into a singleton before returning"
+                "dimensional scoped(...) reduction must be reduced to a function-scoped binding before returning"
                     .to_string(),
             );
         }
@@ -478,7 +552,7 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
         for effect in &effects {
             if !expr_references_pat(effect, &final_pat) {
                 return Err(
-                    "foreach side-effect must reference the dimensional binding".to_string(),
+                    "foreach side-effect must reference the dimensional binding".to_string()
                 );
             }
         }
@@ -493,7 +567,8 @@ fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, St
         ops,
         final_stream,
         final_pat,
-        scoped,
+        keyed,
+        outer_scopes,
         kind,
     })
 }
@@ -739,22 +814,18 @@ fn parse_dimension(name: &syn::Ident, expr: &Expr) -> Result<Dimension, String> 
     })
 }
 
-fn parse_singleton(name: &syn::Ident, expr: &Expr) -> Result<Singleton, String> {
-    let Expr::Call(call) = expr else {
-        return Err("singleton binding must be a singleton(...) call".to_string());
-    };
-
-    if call.args.len() != 1 {
-        return Err("singleton(...) requires exactly one argument".to_string());
+fn parse_scoped_single_ident(expr: &Expr) -> Option<syn::Ident> {
+    match strip_parens(expr) {
+        Expr::Path(p) => p.path.get_ident().cloned(),
+        Expr::Reference(r) => match strip_parens(&r.expr) {
+            Expr::Path(p) => p.path.get_ident().cloned(),
+            _ => None,
+        },
+        _ => None,
     }
-
-    Ok(Singleton {
-        name: name.clone(),
-        init: call.args[0].clone(),
-    })
 }
 
-fn parse_scoped(expr: &Expr) -> Result<(syn::Ident, Expr), String> {
+fn parse_scoped(expr: &Expr) -> Result<(ScopeBasis, Expr), String> {
     let Expr::Call(call) = expr else {
         return Err("scoped binding must be a scoped(&basis, init) call".to_string());
     };
@@ -763,23 +834,34 @@ fn parse_scoped(expr: &Expr) -> Result<(syn::Ident, Expr), String> {
         return Err("scoped(...) requires exactly two arguments: (&basis, initial)".to_string());
     }
 
-    let basis = match &call.args[0] {
-        Expr::Reference(r) => match r.expr.as_ref() {
-            Expr::Path(p) => p.path.get_ident().cloned(),
+    let basis = match strip_parens(&call.args[0]) {
+        Expr::Reference(r) => match strip_parens(&r.expr) {
+            Expr::Path(p) => p.path.get_ident().cloned().map(|ident| ScopeBasis::Single {
+                ident,
+                by_ref: true,
+            }),
+            Expr::Tuple(t) if !t.elems.is_empty() => t
+                .elems
+                .iter()
+                .map(parse_scoped_single_ident)
+                .collect::<Option<Vec<_>>>()
+                .map(ScopeBasis::Tuple),
             _ => None,
         },
-        Expr::Path(p) => p.path.get_ident().cloned(),
+        Expr::Path(p) => p.path.get_ident().cloned().map(|ident| ScopeBasis::Single {
+            ident,
+            by_ref: false,
+        }),
         _ => None,
     }
-    .ok_or_else(|| "scoped(...) first argument must be `&<dim>` or `<dim>`".to_string())?;
+    .ok_or_else(|| {
+        "scoped(...) first argument must be `&<var>`, `<var>`, or `&(<var>, ...)`".to_string()
+    })?;
 
     Ok((basis, call.args[1].clone()))
 }
 
-fn parse_assign_add_target_from_block(
-    block: &Block,
-    target: &syn::Ident,
-) -> Result<Expr, String> {
+fn parse_assign_add_target_from_block(block: &Block, target: &syn::Ident) -> Result<Expr, String> {
     if block.stmts.len() != 1 {
         return Err("if-guard body must contain a single statement".to_string());
     }
@@ -810,63 +892,40 @@ fn parse_assign_add_target(expr: &Expr, target: &syn::Ident) -> Result<Expr, Str
     Ok((*bin.right).clone())
 }
 
-fn parse_singleton_assignments(
+fn parse_scoped_assignments(
     block: &Block,
-    singletons: &[Singleton],
-) -> Result<Vec<SingletonAssign>, String> {
+    targets: &[ScopedBinding],
+) -> Result<Vec<ScopedAssign>, String> {
     if block.stmts.is_empty() {
-        return Err("conditional singleton reduction body must not be empty".to_string());
+        return Err("conditional scoped reduction body must not be empty".to_string());
     }
 
     let mut assignments = Vec::with_capacity(block.stmts.len());
     for stmt in &block.stmts {
         let Stmt::Expr(Expr::Assign(assign), _) = stmt else {
             return Err(
-                "conditional singleton reduction body must consist of `<singleton> = <expr>;` assignments"
+                "conditional scoped reduction body must consist of `<binding> = <expr>;` assignments"
                     .to_string(),
             );
         };
         let Expr::Path(lhs_path) = assign.left.as_ref() else {
-            return Err("assignment target must be a singleton identifier".to_string());
+            return Err("assignment target must be a scoped binding identifier".to_string());
         };
         let Some(target) = lhs_path.path.get_ident() else {
-            return Err("assignment target must be a simple singleton identifier".to_string());
+            return Err("assignment target must be a simple scoped binding identifier".to_string());
         };
-        if !singletons.iter().any(|s| &s.name == target) {
+        if !targets.iter().any(|s| &s.name == target) {
             return Err(format!(
-                "assignment target `{target}` is not a declared singleton"
+                "assignment target `{target}` is not a declared scoped binding"
             ));
         }
-        assignments.push(SingletonAssign {
+        assignments.push(ScopedAssign {
             target: target.clone(),
             value: (*assign.right).clone(),
         });
     }
 
     Ok(assignments)
-}
-
-fn parse_assign_add_from_block(block: &Block) -> Result<Expr, String> {
-    if block.stmts.len() != 1 {
-        return Err("if-guard body must contain a single statement".to_string());
-    }
-
-    match &block.stmts[0] {
-        Stmt::Expr(expr, _) => parse_assign_add(expr),
-        _ => Err("if-guard body must be an assignment".to_string()),
-    }
-}
-
-fn parse_assign_add(expr: &Expr) -> Result<Expr, String> {
-    let Expr::Binary(bin) = expr else {
-        return Err("expected singleton += <expr> accumulation".to_string());
-    };
-
-    if !matches!(bin.op, BinOp::AddAssign(_)) {
-        return Err("only += accumulation is supported for singletons".to_string());
-    }
-
-    Ok((*bin.right).clone())
 }
 
 fn parse_push_from_block(block: &Block, target: &syn::Ident) -> Result<Expr, String> {
@@ -904,14 +963,16 @@ fn parse_return_ident(expr: &Expr) -> Result<syn::Ident, String> {
     match expr {
         Expr::Path(path) => {
             let Some(segment) = path.path.get_ident() else {
-                return Err("mvar function must return a simple singleton identifier".to_string());
+                return Err(
+                    "mvar function must return a simple scoped binding identifier".to_string(),
+                );
             };
             Ok(segment.clone())
         }
         Expr::Call(call) if callee_is_ok(&call.func) && call.args.len() == 1 => {
             parse_return_ident(&call.args[0])
         }
-        _ => Err("mvar function must return a simple singleton identifier".to_string()),
+        _ => Err("mvar function must return a simple scoped binding identifier".to_string()),
     }
 }
 
@@ -919,7 +980,7 @@ fn parse_return_idents(expr: &Expr) -> Result<Vec<syn::Ident>, String> {
     match expr {
         Expr::Path(path) => {
             let Some(segment) = path.path.get_ident() else {
-                return Err("mvar function must return singleton identifier(s)".to_string());
+                return Err("mvar function must return scoped binding identifier(s)".to_string());
             };
             Ok(vec![segment.clone()])
         }
@@ -928,15 +989,17 @@ fn parse_return_idents(expr: &Expr) -> Result<Vec<syn::Ident>, String> {
             .iter()
             .map(|elem| match elem {
                 Expr::Path(p) => p.path.get_ident().cloned().ok_or_else(|| {
-                    "tuple return elements must be simple singleton identifiers".to_string()
+                    "tuple return elements must be simple scoped binding identifiers".to_string()
                 }),
-                _ => Err("tuple return elements must be simple singleton identifiers".to_string()),
+                _ => Err(
+                    "tuple return elements must be simple scoped binding identifiers".to_string(),
+                ),
             })
             .collect(),
         Expr::Call(call) if callee_is_ok(&call.func) && call.args.len() == 1 => {
             parse_return_idents(&call.args[0])
         }
-        _ => Err("mvar function must return singleton identifier(s)".to_string()),
+        _ => Err("mvar function must return scoped binding identifier(s)".to_string()),
     }
 }
 
@@ -992,16 +1055,21 @@ fn expr_references_ident(expr: &Expr, ident: &syn::Ident) -> bool {
         Expr::Macro(mac) => tokens_reference_ident(&mac.mac.tokens, ident),
         Expr::Call(call) => {
             expr_references_ident(&call.func, ident)
-                || call.args.iter().any(|arg| expr_references_ident(arg, ident))
+                || call
+                    .args
+                    .iter()
+                    .any(|arg| expr_references_ident(arg, ident))
         }
         Expr::MethodCall(call) => {
             expr_references_ident(&call.receiver, ident)
-                || call.args.iter().any(|arg| expr_references_ident(arg, ident))
+                || call
+                    .args
+                    .iter()
+                    .any(|arg| expr_references_ident(arg, ident))
         }
         Expr::Field(field) => expr_references_ident(&field.base, ident),
         Expr::Index(index) => {
-            expr_references_ident(&index.expr, ident)
-                || expr_references_ident(&index.index, ident)
+            expr_references_ident(&index.expr, ident) || expr_references_ident(&index.index, ident)
         }
         Expr::Reference(r) => expr_references_ident(&r.expr, ident),
         Expr::Try(t) => expr_references_ident(&t.expr, ident),

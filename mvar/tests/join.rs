@@ -1,6 +1,4 @@
-use mvar::{
-    bind, from_seq, mvar, mvar_entry, scoped, select, singleton, ExecutionMode, MvarCtx, Recipe,
-};
+use mvar::{bind, from_seq, mvar, mvar_entry, scoped, select, ExecutionMode, MvarCtx, Recipe};
 
 #[mvar_entry]
 fn join_users_orders(
@@ -12,7 +10,7 @@ fn join_users_orders(
     let order = from_seq(ctx, orders);
     select(user.0 == order.0);
 
-    let mut out = singleton(Vec::new());
+    let mut out = scoped(&(users, orders), Vec::new());
     out.push((user.1, order.1));
     out
 }
@@ -27,7 +25,7 @@ fn join_and_sum(
     let order = from_seq(ctx, orders);
     select(user.0 == order.0);
 
-    let mut total = singleton(0);
+    let mut total = scoped(&(&users, &orders), 0);
     total += order.1;
     total
 }
@@ -42,7 +40,7 @@ fn join_with_filter_and_conjunction(
     let order = from_seq(ctx, orders);
     select(user.0 == order.0 && order.1 >= 150);
 
-    let mut out = singleton(Vec::new());
+    let mut out = scoped(&(users, orders), Vec::new());
     out.push((user.1, order.1));
     out
 }
@@ -60,7 +58,7 @@ fn join_three_way(
     select(user.0 == order.0);
     select(order.1 == price.0);
 
-    let mut out = singleton(Vec::new());
+    let mut out = scoped(&(users, orders, prices), Vec::new());
     out.push((user.1, order.1, price.1));
     out
 }
@@ -77,7 +75,7 @@ fn join_three_way_single_select(
     let price = from_seq(ctx, prices);
     select(user.0 == order.0 && order.1 == price.0);
 
-    let mut out = singleton(Vec::new());
+    let mut out = scoped(&(users, orders, prices), Vec::new());
     out.push((user.1, order.1, price.1));
     out
 }
@@ -95,7 +93,7 @@ fn join_with_scoped_reduction(
     let mut spent = scoped(&user, 0);
     spent += order.1;
 
-    let mut out = singleton(Vec::new());
+    let mut out = scoped(&(users, orders), Vec::new());
     out.push((user.1, spent));
     out
 }
@@ -104,7 +102,7 @@ fn join_with_scoped_reduction(
 fn select_single_dimension_filter(ctx: &MvarCtx, values: Vec<i32>) -> Recipe<Vec<i32>> {
     let v = from_seq(ctx, values);
     select(v > 2);
-    let mut out = singleton(Vec::new());
+    let mut out = scoped(&values, Vec::new());
     out.push(v * 10);
     out
 }
@@ -119,7 +117,7 @@ fn bound_join(
     let order = from_seq(ctx, orders);
     select(user.0 == order.0);
 
-    let mut out = singleton(Vec::new());
+    let mut out = scoped(&(users, orders), Vec::new());
     out.push((user.1, order.1));
     out
 }
@@ -135,7 +133,7 @@ fn join_inspect_and_count(
     select(user.0 == order.0);
     assert_eq!(user.0, order.0);
 
-    let mut count = singleton(0);
+    let mut count = scoped(&(users, orders), 0);
     count += 1;
     count
 }
@@ -267,7 +265,7 @@ fn inner_join_works_with_mvar_bind() {
 }
 
 #[test]
-fn inner_join_supports_side_effect_before_singleton_reduction() {
+fn inner_join_supports_side_effect_before_scoped_reduction() {
     let ctx = MvarCtx::new();
     assert_eq!(
         join_inspect_and_count(&ctx, sample_users(), sample_orders()).unwrap(),

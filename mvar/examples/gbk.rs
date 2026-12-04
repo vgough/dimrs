@@ -4,7 +4,7 @@
 //! cargo run --example gbk
 //! ```
 
-use mvar::{from_seq, mvar_entry, select, singleton, MvarCtx, Recipe};
+use mvar::{from_seq, mvar_entry, scoped, select, MvarCtx, Recipe};
 
 fn main() -> anyhow::Result<()> {
     let ctx = MvarCtx::new();
@@ -32,7 +32,7 @@ fn join(ctx: &MvarCtx, users: Vec<(String, String)>, orders: Vec<(String, u32)>)
     select(user.0 == order.0); // inner join of two required variables
     println!("{user:?} {order:?}");
 
-    let mut count = singleton(0);
+    let mut count = scoped(&(users, orders), 0);
     count += 1;
     count
 }

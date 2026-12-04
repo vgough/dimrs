@@ -1,4 +1,4 @@
-use crate::analyze::{BindPat, MvarProgram, ProgramKind, ScopedReduction, StreamId, StreamOp};
+use crate::analyze::{BindPat, KeyedReduction, MvarProgram, ProgramKind, StreamId, StreamOp};
 use crate::naming::producer_path;
 use crate::synthesize::SynthesisMode;
 use proc_macro2::TokenStream;
@@ -15,20 +15,20 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
         quote! { .expect("mvar pipeline build failed") }
     };
     let stream_ops_tokens = synthesize_stream_ops(program, &unwrap_step);
-    let scoped = &program.scoped;
+    let keyed = &program.keyed;
 
     match &program.kind {
         ProgramKind::Sum {
-            singleton,
+            target,
             filter,
             sum_expr,
             return_ident,
         } => {
-            let singleton_name = &singleton.name;
-            let singleton_init = &singleton.init;
-            let (scoped_tokens, _elem_bind_ref, elem_bind_val, filter_tokens) =
-                synthesize_scoped_and_filter(
-                    scoped.as_ref(),
+            let target_name = &target.name;
+            let target_init = &target.init;
+            let (keyed_tokens, _elem_bind_ref, elem_bind_val, filter_tokens) =
+                synthesize_keyed_and_filter(
+                    keyed.as_ref(),
                     final_pat,
                     ctx_name,
                     &unwrap_step,
@@ -38,9 +38,9 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
             let map_sum_tokens = quote! {
                 let __dim = __dim.map_named(&#ctx_name.next_key("map"), |__val| {
                     #elem_bind_val
-                    let mut #singleton_name = #singleton_init;
-                    #singleton_name += #sum_expr;
-                    #singleton_name
+                    let mut #target_name = #target_init;
+                    #target_name += #sum_expr;
+                    #target_name
                 })#unwrap_step;
             };
 
@@ -48,7 +48,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
                 let terminal_ident = format_ident!("__out");
                 let build_tokens = quote! {
                     #stream_ops_tokens
-                    #scoped_tokens
+                    #keyed_tokens
                     #filter_tokens
                     #map_sum_tokens
                     let #terminal_ident = ::mvar::__private::ElementwiseExt::sum_globally_named(
@@ -58,7 +58,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
                 };
                 let extract_tokens = quote! {
                     let __vec = __collected?;
-                    let #singleton_name = __vec.into_iter().next().ok_or_else(|| {
+                    let #target_name = __vec.into_iter().next().ok_or_else(|| {
                         ::anyhow::anyhow!("mvar pipeline produced no elements")
                     })?;
                     ::core::result::Result::Ok(#return_ident)
@@ -74,7 +74,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
                 quote! {
                     {
                         #stream_ops_tokens
-                        #scoped_tokens
+                        #keyed_tokens
                         #filter_tokens
                         #map_sum_tokens
                         let __out = ::mvar::__private::ElementwiseExt::sum_globally_named(
@@ -83,7 +83,7 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
                         )
                         .expect("mvar pipeline build failed");
                         let __vec = #ctx_name.collect(__out).expect("mvar pipeline failed");
-                        let #singleton_name = __vec
+                        let #target_name = __vec
                             .into_iter()
                             .next()
                             .expect("mvar pipeline produced no elements");
@@ -93,16 +93,16 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
             }
         }
         ProgramKind::Collect {
-            singleton,
+            target,
             filter,
             push_expr,
             return_ident,
         } => {
-            let singleton_name = &singleton.name;
-            let singleton_init = &singleton.init;
-            let (scoped_tokens, _elem_bind_ref, elem_bind_val, filter_tokens) =
-                synthesize_scoped_and_filter(
-                    scoped.as_ref(),
+            let target_name = &target.name;
+            let target_init = &target.init;
+            let (keyed_tokens, _elem_bind_ref, elem_bind_val, filter_tokens) =
+                synthesize_keyed_and_filter(
+                    keyed.as_ref(),
                     final_pat,
                     ctx_name,
                     &unwrap_step,
@@ -120,13 +120,13 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
                 let terminal_ident = format_ident!("__dim");
                 let build_tokens = quote! {
                     #stream_ops_tokens
-                    #scoped_tokens
+                    #keyed_tokens
                     #filter_tokens
                     #map_push_tokens
-                    let mut #singleton_name = #singleton_init;
+                    let mut #target_name = #target_init;
                 };
                 let extract_tokens = quote! {
-                    #singleton_name.extend(__collected?);
+                    #target_name.extend(__collected?);
                     ::core::result::Result::Ok(#return_ident)
                 };
                 wrap_lazy_recipe(ctx_name, build_tokens, &terminal_ident, extract_tokens)
@@ -140,11 +140,11 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
                 quote! {
                     {
                         #stream_ops_tokens
-                        #scoped_tokens
+                        #keyed_tokens
                         #filter_tokens
                         #map_push_tokens
-                        let mut #singleton_name = #singleton_init;
-                        #singleton_name.extend(
+                        let mut #target_name = #target_init;
+                        #target_name.extend(
                             #ctx_name.collect(__dim).expect("mvar pipeline failed"),
                         );
                         #return_tokens
@@ -153,26 +153,26 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
             }
         }
         ProgramKind::ConditionalReduce {
-            singletons,
+            targets,
             cond,
             assignments,
             return_idents,
         } => {
-            let scoped_tokens = scoped
+            let keyed_tokens = keyed
                 .as_ref()
-                .map(|s| synthesize_scoped(s, final_pat, ctx_name, &unwrap_step))
+                .map(|s| synthesize_keyed(s, final_pat, ctx_name, &unwrap_step))
                 .unwrap_or_default();
 
-            let elem_pat = if let Some(s) = scoped {
+            let elem_pat = if let Some(s) = keyed {
                 let basis_name = &s.basis;
-                let scoped_name = &s.name;
-                quote! { (#basis_name, #scoped_name) }
+                let keyed_name = &s.name;
+                quote! { (#basis_name, #keyed_name) }
             } else {
                 final_pat.to_tokens()
             };
 
-            let singleton_names: Vec<_> = singletons.iter().map(|s| &s.name).collect();
-            let singleton_inits: Vec<_> = singletons.iter().map(|s| &s.init).collect();
+            let target_names: Vec<_> = targets.iter().map(|s| &s.name).collect();
+            let target_inits: Vec<_> = targets.iter().map(|s| &s.init).collect();
             let assign_stmts: Vec<_> = assignments
                 .iter()
                 .map(|a| {
@@ -183,10 +183,10 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
                 .collect();
 
             // For merging two partial accumulators `(s_0, s_1, ...)`, bind each
-            // singleton's assigned source variable to the corresponding slot of
+            // target's assigned source variable to the corresponding slot of
             // the incoming accumulator so the same condition & assignments can
             // compare and select between them.
-            let merge_rhs_pats: Vec<_> = singletons
+            let merge_rhs_pats: Vec<_> = targets
                 .iter()
                 .enumerate()
                 .map(|(idx, s)| {
@@ -212,18 +212,18 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
                 let __out = __dim.combine_globally_lifted_named(
                     &#ctx_name.next_key("combine_globally"),
                     ::mvar::Fold {
-                        init: || ( #(#singleton_inits,)* ),
-                        step: |( #(mut #singleton_names,)* ), #elem_pat| {
+                        init: || ( #(#target_inits,)* ),
+                        step: |( #(mut #target_names,)* ), #elem_pat| {
                             if #cond {
                                 #(#assign_stmts)*
                             }
-                            ( #(#singleton_names,)* )
+                            ( #(#target_names,)* )
                         },
-                        merge: |( #(mut #singleton_names,)* ), ( #(#merge_rhs_pats,)* )| {
+                        merge: |( #(mut #target_names,)* ), ( #(#merge_rhs_pats,)* )| {
                             if #cond {
                                 #(#assign_stmts)*
                             }
-                            ( #(#singleton_names,)* )
+                            ( #(#target_names,)* )
                         },
                     },
                 )#unwrap_step;
@@ -233,12 +233,12 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
                 let terminal_ident = format_ident!("__out");
                 let build_tokens = quote! {
                     #stream_ops_tokens
-                    #scoped_tokens
+                    #keyed_tokens
                     #fold_tokens
                 };
                 let extract_tokens = quote! {
                     let __vec = __collected?;
-                    let ( #(#singleton_names,)* ) = __vec.into_iter().next().ok_or_else(|| {
+                    let ( #(#target_names,)* ) = __vec.into_iter().next().ok_or_else(|| {
                         ::anyhow::anyhow!("mvar pipeline produced no elements")
                     })?;
                     ::core::result::Result::Ok(#return_expr_tokens)
@@ -254,10 +254,10 @@ pub fn synthesize(program: &MvarProgram, sig: &Signature, mode: SynthesisMode) -
                 quote! {
                     {
                         #stream_ops_tokens
-                        #scoped_tokens
+                        #keyed_tokens
                         #fold_tokens
                         let __vec = #ctx_name.collect(__out).expect("mvar pipeline failed");
-                        let ( #(#singleton_names,)* ) = __vec
+                        let ( #(#target_names,)* ) = __vec
                             .into_iter()
                             .next()
                             .expect("mvar pipeline produced no elements");
@@ -339,26 +339,26 @@ fn wrap_lazy_recipe(
     }
 }
 
-fn synthesize_scoped_and_filter(
-    scoped: Option<&ScopedReduction>,
+fn synthesize_keyed_and_filter(
+    keyed: Option<&KeyedReduction>,
     final_pat: &BindPat,
     ctx_name: &syn::Ident,
     unwrap_step: &TokenStream,
     filter: Option<&Expr>,
 ) -> (TokenStream, TokenStream, TokenStream, TokenStream) {
-    let scoped_tokens = scoped
-        .map(|s| synthesize_scoped(s, final_pat, ctx_name, unwrap_step))
+    let keyed_tokens = keyed
+        .map(|s| synthesize_keyed(s, final_pat, ctx_name, unwrap_step))
         .unwrap_or_default();
 
-    let (elem_bind_ref, elem_bind_val) = if let Some(s) = scoped {
+    let (elem_bind_ref, elem_bind_val) = if let Some(s) = keyed {
         let basis_name = &s.basis;
-        let scoped_name = &s.name;
+        let keyed_name = &s.name;
         (
             quote! {
-                let (#basis_name, #scoped_name) = ::core::clone::Clone::clone(__val);
+                let (#basis_name, #keyed_name) = ::core::clone::Clone::clone(__val);
             },
             quote! {
-                let (#basis_name, #scoped_name) = __val;
+                let (#basis_name, #keyed_name) = __val;
             },
         )
     } else {
@@ -384,22 +384,22 @@ fn synthesize_scoped_and_filter(
         TokenStream::new()
     };
 
-    (scoped_tokens, elem_bind_ref, elem_bind_val, filter_tokens)
+    (keyed_tokens, elem_bind_ref, elem_bind_val, filter_tokens)
 }
 
-fn synthesize_scoped(
-    scoped: &ScopedReduction,
+fn synthesize_keyed(
+    keyed: &KeyedReduction,
     final_pat: &BindPat,
     ctx_name: &syn::Ident,
     unwrap_step: &TokenStream,
 ) -> TokenStream {
     let pat_tokens = final_pat.to_tokens();
-    let basis_name = &scoped.basis;
-    let scoped_name = &scoped.name;
-    let scoped_init = &scoped.init;
-    let add_expr = &scoped.add_expr;
+    let basis_name = &keyed.basis;
+    let keyed_name = &keyed.name;
+    let keyed_init = &keyed.init;
+    let add_expr = &keyed.add_expr;
 
-    let filter_tokens = if let Some(pred) = &scoped.filter {
+    let filter_tokens = if let Some(pred) = &keyed.filter {
         quote! {
             let __dim = __dim.filter_named(&#ctx_name.next_key("filter"), |__val| {
                 let #pat_tokens = ::core::clone::Clone::clone(__val);
@@ -415,9 +415,9 @@ fn synthesize_scoped(
         let __dim = __dim
             .map_named(&#ctx_name.next_key("map"), |__val| {
                 let #pat_tokens = __val;
-                let mut #scoped_name = #scoped_init;
-                #scoped_name += #add_expr;
-                (#basis_name, #scoped_name)
+                let mut #keyed_name = #keyed_init;
+                #keyed_name += #add_expr;
+                (#basis_name, #keyed_name)
             })#unwrap_step;
         let __dim = ::mvar::__private::KeyedExt::sum_per_key_named(
             &__dim,

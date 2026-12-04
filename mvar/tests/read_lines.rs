@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use ironbeam::DirectCollectExt;
 use mvar::{
-    bind, from_seq, mvar, mvar_entry, mvar_generator, read_lines, scoped, singleton,
-    streaming_source, ExecutionMode, JobConfig, MvarCtx, PCollection, Recipe,
+    bind, from_seq, mvar, mvar_entry, mvar_generator, read_lines, scoped, streaming_source,
+    ExecutionMode, JobConfig, MvarCtx, PCollection, Recipe,
 };
 
 static NEXT_TEMP_ID: AtomicUsize = AtomicUsize::new(0);
@@ -52,7 +52,15 @@ fn path_str(path: &Path) -> &str {
 #[mvar_entry]
 fn collect_file_lines(ctx: &MvarCtx, filename: &str) -> Recipe<Vec<String>> {
     let line = read_lines(ctx, filename);
-    let mut lines = singleton(Vec::new());
+    let mut lines = scoped(&filename, Vec::new());
+    lines.push(line);
+    lines
+}
+
+#[mvar_entry]
+fn collect_file_lines_direct_ref(ctx: &MvarCtx, filename: &str) -> Recipe<Vec<String>> {
+    let line = read_lines(ctx, filename);
+    let mut lines = scoped(filename, Vec::new());
     lines.push(line);
     lines
 }
@@ -60,7 +68,7 @@ fn collect_file_lines(ctx: &MvarCtx, filename: &str) -> Recipe<Vec<String>> {
 #[mvar]
 fn collect_file_lines_bound(ctx: &MvarCtx, filename: &str) -> Vec<String> {
     let line = read_lines(ctx, filename);
-    let mut lines = singleton(Vec::new());
+    let mut lines = scoped(&filename, Vec::new());
     lines.push(line);
     lines
 }
@@ -75,8 +83,8 @@ fn top_word_in_file(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
         count += 1;
     }
 
-    let mut best = singleton(String::new());
-    let mut best_count = singleton(0);
+    let mut best = scoped(&filename, String::new());
+    let mut best_count = scoped(&filename, 0);
     if count > best_count {
         best = word;
         best_count = count;
@@ -89,7 +97,7 @@ fn top_word_in_file(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
 fn collect_lines_from_paths(ctx: &MvarCtx, paths: Vec<String>) -> Recipe<Vec<String>> {
     let path = from_seq(ctx, paths);
     let line = read_lines(ctx, &path);
-    let mut out = singleton(Vec::new());
+    let mut out = scoped(&paths, Vec::new());
     out.push(line);
     out
 }
@@ -105,6 +113,11 @@ fn read_lines_handles_line_endings_blank_and_empty_files() {
 
         let lines = collect_file_lines(&ctx, path_str(&mixed)).run().unwrap();
         assert_eq!(lines, vec!["alpha", "beta", "", "gamma"]);
+
+        let direct_lines = collect_file_lines_direct_ref(&ctx, path_str(&mixed))
+            .run()
+            .unwrap();
+        assert_eq!(direct_lines, vec!["alpha", "beta", "", "gamma"]);
 
         let empty_lines = collect_file_lines(&ctx, path_str(&empty)).run().unwrap();
         assert!(empty_lines.is_empty());
@@ -195,10 +208,7 @@ fn read_lines_works_with_bind_direct_call_and_flat_map() {
 
     let all = collect_lines_from_paths(
         &ctx,
-        vec![
-            path_str(&file1).to_string(),
-            path_str(&file2).to_string(),
-        ],
+        vec![path_str(&file1).to_string(), path_str(&file2).to_string()],
     )
     .run()
     .unwrap();
