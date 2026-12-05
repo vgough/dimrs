@@ -7,7 +7,7 @@
 //! cargo run --example wordcount
 //! ```
 
-use mvar::{from_seq, mvar_entry, read_lines, scoped, MvarCtx, Recipe};
+use mvar::{from_seq, mvar_entry, read_lines, MvarCtx, Recipe};
 
 fn main() -> anyhow::Result<()> {
     let ctx = MvarCtx::new();
@@ -31,14 +31,17 @@ fn top_word(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
 
     // Reduce to get a count per word. Count is scoped to unique word,
     // which creates a partial reduction.
-    let mut count = scoped(&word, 0);
+    #[scoped(word)]
+    let mut count: i32;
     if !word.is_empty() {
         count += 1;
     }
 
     // Reduce again scoped to the input filename to get the most frequent word.
-    let mut best = scoped(&filename, String::new());
-    let mut best_count = scoped(&filename, 0);
+    #[scoped(filename)]
+    let mut best: String;
+    #[scoped(filename)]
+    let mut best_count: i32;
     if count > best_count {
         best = word;
         best_count = count;

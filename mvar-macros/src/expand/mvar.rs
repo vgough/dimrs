@@ -15,7 +15,7 @@ pub fn expand_mvar(input: ItemFn) -> TokenStream {
     let (impl_body, typecheck_block) = match analyze(&input) {
         Ok(program) => (
             synthesize(&input, &program, SynthesisMode::Eager),
-            rewrite_typecheck_block(&input.block, &program.outer_scopes),
+            rewrite_typecheck_block(&input.block, &program),
         ),
         Err(message) => (compile_error(&message), syn::parse_quote!({ loop {} })),
     };

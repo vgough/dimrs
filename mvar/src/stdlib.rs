@@ -52,18 +52,6 @@ pub fn range(ctx: &MvarCtx, min: i64, max: i64) -> PCollection<i64> {
     source(ctx, min..max)
 }
 
-/// Defines a scoped reduction variable grouped by `basis`.
-///
-/// When `basis` is a dimensional variable, this defines a keyed partial
-/// reduction grouped by unique values of `basis`. When `basis` is a function
-/// parameter (or tuple of parameters), this defines a function-scoped reduction
-/// over the entire call.
-///
-/// Placeholder: returns `initial` unchanged.
-pub fn scoped<B: ?Sized, T>(_basis: &B, initial: T) -> T {
-    initial
-}
-
 /// Constrains dimensional combinations to those satisfying `cond`.
 ///
 /// When `cond` equates keys from two independent dimensions (for example,

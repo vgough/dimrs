@@ -1,9 +1,10 @@
-use mvar::{bind, mvar, mvar_entry, range, scoped, MvarCtx, Recipe};
+use mvar::{bind, mvar, mvar_entry, range, MvarCtx, Recipe};
 
 #[mvar_entry]
 fn example(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
-    let mut total = scoped(&(min, max), 0);
+    #[scoped(min, max)]
+    let mut total: i64;
     if i > 0 {
         total += i;
     }
@@ -30,7 +31,8 @@ fn enter_function_sets_name() {
 #[mvar]
 fn bound_example(ctx: &MvarCtx, min: i64, max: i64) -> i64 {
     let i = range(ctx, min, max);
-    let mut total = scoped(&(min, max), 0);
+    #[scoped(min, max)]
+    let mut total: i64;
     total += i;
     total
 }

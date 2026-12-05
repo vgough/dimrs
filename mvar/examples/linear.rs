@@ -1,4 +1,4 @@
-use mvar::{mvar_entry, range, scoped, MvarCtx, Recipe};
+use mvar::{mvar_entry, range, MvarCtx, Recipe};
 
 fn main() -> anyhow::Result<()> {
     let ctx = MvarCtx::new();
@@ -14,7 +14,8 @@ fn main() -> anyhow::Result<()> {
 #[mvar_entry]
 fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
-    let mut total = scoped(&(min, max), 0);
+    #[scoped(min, max)]
+    let mut total: i64;
     total += i;
     total
 }

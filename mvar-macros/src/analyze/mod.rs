@@ -1,8 +1,8 @@
 mod program;
 
 pub use program::{
-    BindPat, Dimension, KeyedReduction, MvarProgram, OuterScopeCheck, ProgramKind, ScopeBasis,
-    ScopedAssign, ScopedBinding, StreamId, StreamOp,
+    BindPat, Dimension, KeyedReduction, MvarProgram, OuterScopeCheck, ProgramKind, ScopedAssign,
+    ScopedBinding, StreamId, StreamOp,
 };
 
 use syn::{BinOp, Block, Expr, ItemFn, Pat, Stmt};
@@ -60,7 +60,7 @@ fn analyze_block(
     let mut next_stream_id: usize = 0;
     let mut active_streams: Vec<ActiveStream> = Vec::new();
     let mut ops: Vec<StreamOp> = Vec::new();
-    let mut keyed_decl: Option<(syn::Ident, syn::Ident, Expr)> = None;
+    let mut keyed_decl: Option<(syn::Ident, syn::Ident, Option<syn::Type>, Option<Expr>)> = None;
     let mut keyed_filter: Option<Expr> = None;
     let mut keyed_add_expr: Option<Expr> = None;
     let mut outer_bindings: Vec<ScopedBinding> = Vec::new();
@@ -73,16 +73,128 @@ fn analyze_block(
     for stmt in body_stmts {
         match stmt {
             Stmt::Local(local) => {
-                let pat = match &local.pat {
-                    Pat::Ident(pat) => pat,
+                let (pat, pat_ty) = match &local.pat {
+                    Pat::Ident(pat) => (pat, None),
+                    Pat::Type(pat_type) => match pat_type.pat.as_ref() {
+                        Pat::Ident(pat) => (pat, Some((*pat_type.ty).clone())),
+                        _ => {
+                            return Err("mvar let bindings must use simple identifiers".to_string());
+                        }
+                    },
                     _ => {
                         return Err("mvar let bindings must use simple identifiers".to_string());
                     }
                 };
 
+                let scoped_attrs: Vec<&syn::Attribute> = local
+                    .attrs
+                    .iter()
+                    .filter(|attr| attr.path().is_ident("scoped"))
+                    .collect();
+                if scoped_attrs.len() > 1 {
+                    return Err(format!(
+                        "duplicate #[scoped(...)] attribute on `{}`",
+                        pat.ident
+                    ));
+                }
+
+                if let Some(scoped_attr) = scoped_attrs.first() {
+                    if active_streams.is_empty() {
+                        return Err(
+                            "#[scoped(...)] binding must appear after a dimensional binding"
+                                .to_string(),
+                        );
+                    }
+                    if active_streams.len() > 1 {
+                        return Err(
+                            "independent dimensional bindings must be joined via select(lhs == rhs) before #[scoped(...)]"
+                                .to_string(),
+                        );
+                    }
+                    let basis_idents = parse_scoped_attr(scoped_attr)?;
+                    let init_expr = match &local.init {
+                        Some(init) => {
+                            if init.diverge.is_some() {
+                                return Err(format!(
+                                    "#[scoped(...)] binding `{}` cannot use `let ... else`",
+                                    pat.ident
+                                ));
+                            }
+                            Some((*init.expr).clone())
+                        }
+                        None => None,
+                    };
+                    let active_pat = &active_streams[0].pat;
+
+                    if let Some(id) = basis_idents
+                        .iter()
+                        .find(|id| active_pat.contains(id) && fn_params.contains(id))
+                    {
+                        return Err(format!(
+                            "#[scoped(...)] basis `{id}` is ambiguous: it is both a dimensional binding and a function parameter; rename the dimensional binding"
+                        ));
+                    }
+
+                    if basis_idents.iter().any(|id| active_pat.contains(id)) {
+                        if basis_idents.len() == 1 && active_pat.contains(&basis_idents[0]) {
+                            if !outer_bindings.is_empty() {
+                                return Err(
+                                    "dimensional #[scoped(...)] binding must appear before outer #[scoped(...)] reduction"
+                                        .to_string(),
+                                );
+                            }
+                            if keyed_decl.is_some() {
+                                return Err(
+                                    "only one dimensional #[scoped(...)] binding is supported"
+                                        .to_string(),
+                                );
+                            }
+                            flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
+                            keyed_decl =
+                                Some((pat.ident.clone(), basis_idents[0].clone(), pat_ty, init_expr));
+                        } else {
+                            return Err(
+                                "dimensional #[scoped(...)] currently supports a single dimensional variable as basis"
+                                    .to_string(),
+                            );
+                        }
+                    } else {
+                        for id in &basis_idents {
+                            if !fn_params.contains(id) {
+                                return Err(format!(
+                                    "#[scoped(...)] basis `{id}` must be an active dimensional binding or a function parameter"
+                                ));
+                            }
+                        }
+                        if outer_if.is_some() || sum_expr.is_some() || push_expr.is_some() {
+                            return Err(
+                                "#[scoped(...)] bindings must appear before reduction accumulation"
+                                    .to_string(),
+                            );
+                        }
+                        if !outer_scopes.is_empty() && outer_scopes[0].basis != basis_idents {
+                            return Err(
+                                "multiple outer #[scoped(...)] bindings in the same reduction must share the same scope basis"
+                                    .to_string(),
+                            );
+                        }
+                        flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
+                        outer_bindings.push(ScopedBinding {
+                            name: pat.ident.clone(),
+                            ty: pat_ty,
+                            init: init_expr,
+                        });
+                        outer_scopes.push(OuterScopeCheck {
+                            binding_name: pat.ident.clone(),
+                            basis: basis_idents,
+                        });
+                    }
+                    continue;
+                }
+
                 let Some(init) = &local.init else {
                     return Err(format!(
-                        "mvar let binding `{}` must have an initializer",
+                        "mvar let binding `{}` must have an initializer (or use #[scoped(...)])",
                         pat.ident
                     ));
                 };
@@ -138,92 +250,14 @@ fn analyze_block(
                     }
                 } else if callee_is(&init.expr, "singleton") {
                     return Err(format!(
-                        "`singleton(...)` was removed; bind `{}` with `scoped(&(params...), init)` instead",
+                        "`singleton(...)` was removed; bind `{}` with `#[scoped(params...)]` instead",
                         pat.ident
                     ));
                 } else if callee_is(&init.expr, "scoped") {
-                    if active_streams.is_empty() {
-                        return Err(
-                            "scoped(...) binding must appear after a dimensional binding"
-                                .to_string(),
-                        );
-                    }
-                    if active_streams.len() > 1 {
-                        return Err(
-                            "independent dimensional bindings must be joined via select(lhs == rhs) before scoped(...)"
-                                .to_string(),
-                        );
-                    }
-                    let (basis, init_expr) = parse_scoped(&init.expr)?;
-                    let active_pat = &active_streams[0].pat;
-                    let basis_idents = basis.idents();
-
-                    if let Some(id) = basis_idents
-                        .iter()
-                        .find(|id| active_pat.contains(id) && fn_params.contains(id))
-                    {
-                        return Err(format!(
-                            "scoped(...) basis `{id}` is ambiguous: it is both a dimensional binding and a function parameter; rename the dimensional binding"
-                        ));
-                    }
-
-                    if basis_idents.iter().any(|id| active_pat.contains(id)) {
-                        match &basis {
-                            ScopeBasis::Single { ident, .. } if active_pat.contains(ident) => {
-                                if !outer_bindings.is_empty() {
-                                    return Err(
-                                        "dimensional scoped(...) binding must appear before outer scoped(...) reduction"
-                                            .to_string(),
-                                    );
-                                }
-                                if keyed_decl.is_some() {
-                                    return Err(
-                                        "only one dimensional scoped(...) binding is supported"
-                                            .to_string(),
-                                    );
-                                }
-                                flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
-                                keyed_decl = Some((pat.ident.clone(), ident.clone(), init_expr));
-                            }
-                            _ => {
-                                return Err(
-                                    "dimensional scoped(...) currently supports a single dimensional variable as basis"
-                                        .to_string(),
-                                );
-                            }
-                        }
-                    } else {
-                        for id in &basis_idents {
-                            if !fn_params.contains(id) {
-                                return Err(format!(
-                                    "scoped(...) basis `{id}` must be an active dimensional binding or a function parameter"
-                                ));
-                            }
-                        }
-                        if outer_if.is_some() || sum_expr.is_some() || push_expr.is_some() {
-                            return Err(
-                                "scoped(...) bindings must appear before reduction accumulation"
-                                    .to_string(),
-                            );
-                        }
-                        if !outer_scopes.is_empty()
-                            && outer_scopes[0].basis.idents() != basis_idents
-                        {
-                            return Err(
-                                "multiple outer scoped(...) bindings in the same reduction must share the same scope basis"
-                                    .to_string(),
-                            );
-                        }
-                        flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
-                        outer_bindings.push(ScopedBinding {
-                            name: pat.ident.clone(),
-                            init: init_expr,
-                        });
-                        outer_scopes.push(OuterScopeCheck {
-                            binding_name: pat.ident.clone(),
-                            basis,
-                        });
-                    }
+                    return Err(format!(
+                        "`scoped(...)` was replaced by the `#[scoped(...)]` attribute; write `#[scoped(basis)] let mut {}: T;` (or with `= init`) instead",
+                        pat.ident
+                    ));
                 } else if !active_streams.is_empty()
                     && keyed_decl.is_none()
                     && outer_bindings.is_empty()
@@ -249,7 +283,7 @@ fn analyze_block(
                         }
                         [] => {
                             return Err(format!(
-                                "unsupported let binding `{}`: expected a generator(ctx, ...), derived dimensional expression, or scoped(...)",
+                                "unsupported let binding `{}`: expected a generator(ctx, ...), derived dimensional expression, or #[scoped(...)]",
                                 pat.ident
                             ));
                         }
@@ -262,7 +296,7 @@ fn analyze_block(
                     }
                 } else {
                     return Err(format!(
-                        "unsupported let binding `{}`: expected a generator(ctx, ...) or scoped(...)",
+                        "unsupported let binding `{}`: expected a generator(ctx, ...) or #[scoped(...)]",
                         pat.ident
                     ));
                 }
@@ -273,11 +307,11 @@ fn analyze_block(
                         "cannot mix foreach side-effects with conditional reduction".to_string()
                     );
                 }
-                if let Some((keyed_name, _, _)) = &keyed_decl {
+                if let Some((keyed_name, _, _, _)) = &keyed_decl {
                     if outer_bindings.is_empty() {
                         if keyed_filter.is_some() || keyed_add_expr.is_some() {
                             return Err(
-                                "only one accumulation statement is supported for scoped(...)"
+                                "only one accumulation statement is supported for #[scoped(...)]"
                                     .to_string(),
                             );
                         }
@@ -319,14 +353,14 @@ fn analyze_block(
                     apply_select(&cond, &mut active_streams, &mut ops, &mut next_stream_id)?;
                     continue;
                 }
-                if let Some((keyed_name, _, _)) = &keyed_decl {
+                if let Some((keyed_name, _, _, _)) = &keyed_decl {
                     if outer_bindings.is_empty() {
                         if keyed_add_expr.is_none() {
                             keyed_add_expr = Some(parse_assign_add_target(expr, keyed_name)?);
                             continue;
                         } else {
                             return Err(
-                                "only one accumulation statement is supported for scoped(...)"
+                                "only one accumulation statement is supported for #[scoped(...)]"
                                     .to_string(),
                             );
                         }
@@ -353,7 +387,7 @@ fn analyze_block(
                     }
                 } else if matches!(expr, Expr::Binary(bin) if matches!(bin.op, BinOp::AddAssign(_)))
                 {
-                    return Err("+= accumulation requires a scoped(...) binding".to_string());
+                    return Err("+= accumulation requires a #[scoped(...)] binding".to_string());
                 } else {
                     effects.push((*expr).clone());
                 }
@@ -394,7 +428,7 @@ fn analyze_block(
     let final_stream = final_active.id;
     let final_pat = final_active.pat;
 
-    let keyed = if let Some((name, basis, init)) = keyed_decl {
+    let keyed = if let Some((name, basis, ty, init)) = keyed_decl {
         let add_expr = keyed_add_expr
             .ok_or_else(|| format!("scoped binding `{name}` must be accumulated via +="))?;
         if let Some(pred) = &keyed_filter {
@@ -407,6 +441,7 @@ fn analyze_block(
         Some(KeyedReduction {
             name,
             basis,
+            ty,
             init,
             filter: keyed_filter,
             add_expr,
@@ -539,7 +574,7 @@ fn analyze_block(
     } else {
         if keyed.is_some() {
             return Err(
-                "dimensional scoped(...) reduction must be reduced to a function-scoped binding before returning"
+                "dimensional #[scoped(...)] reduction must be reduced to a function-scoped binding before returning"
                     .to_string(),
             );
         }
@@ -814,51 +849,19 @@ fn parse_dimension(name: &syn::Ident, expr: &Expr) -> Result<Dimension, String> 
     })
 }
 
-fn parse_scoped_single_ident(expr: &Expr) -> Option<syn::Ident> {
-    match strip_parens(expr) {
-        Expr::Path(p) => p.path.get_ident().cloned(),
-        Expr::Reference(r) => match strip_parens(&r.expr) {
-            Expr::Path(p) => p.path.get_ident().cloned(),
-            _ => None,
-        },
-        _ => None,
+fn parse_scoped_attr(attr: &syn::Attribute) -> Result<Vec<syn::Ident>, String> {
+    let args = attr
+        .parse_args_with(
+            syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated,
+        )
+        .map_err(|_| {
+            "#[scoped(...)] expects one or more basis identifiers, e.g. #[scoped(word)] or #[scoped(min, max)]"
+                .to_string()
+        })?;
+    if args.is_empty() {
+        return Err("#[scoped(...)] requires at least one basis identifier".to_string());
     }
-}
-
-fn parse_scoped(expr: &Expr) -> Result<(ScopeBasis, Expr), String> {
-    let Expr::Call(call) = expr else {
-        return Err("scoped binding must be a scoped(&basis, init) call".to_string());
-    };
-
-    if call.args.len() != 2 {
-        return Err("scoped(...) requires exactly two arguments: (&basis, initial)".to_string());
-    }
-
-    let basis = match strip_parens(&call.args[0]) {
-        Expr::Reference(r) => match strip_parens(&r.expr) {
-            Expr::Path(p) => p.path.get_ident().cloned().map(|ident| ScopeBasis::Single {
-                ident,
-                by_ref: true,
-            }),
-            Expr::Tuple(t) if !t.elems.is_empty() => t
-                .elems
-                .iter()
-                .map(parse_scoped_single_ident)
-                .collect::<Option<Vec<_>>>()
-                .map(ScopeBasis::Tuple),
-            _ => None,
-        },
-        Expr::Path(p) => p.path.get_ident().cloned().map(|ident| ScopeBasis::Single {
-            ident,
-            by_ref: false,
-        }),
-        _ => None,
-    }
-    .ok_or_else(|| {
-        "scoped(...) first argument must be `&<var>`, `<var>`, or `&(<var>, ...)`".to_string()
-    })?;
-
-    Ok((basis, call.args[1].clone()))
+    Ok(args.into_iter().collect())
 }
 
 fn parse_assign_add_target_from_block(block: &Block, target: &syn::Ident) -> Result<Expr, String> {

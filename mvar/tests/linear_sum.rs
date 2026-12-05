@@ -1,9 +1,10 @@
-use mvar::{from_seq, mvar_entry, range, scoped, MvarCtx, Recipe};
+use mvar::{from_seq, mvar_entry, range, MvarCtx, Recipe};
 
 #[mvar_entry]
 fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
-    let mut total = scoped(&(min, max), 0);
+    #[scoped(min, max)]
+    let mut total: i64;
     if i > 0 {
         total += i;
     }
@@ -15,7 +16,8 @@ fn sum_chained(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
     let j = from_seq(ctx, [i, i * 10]);
     let j = j + 1;
-    let mut total = scoped(&(min, max), 0);
+    #[scoped(min, max)]
+    let mut total: i64;
     if j > 0 {
         total += j;
     }
@@ -25,7 +27,8 @@ fn sum_chained(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
 #[mvar_entry]
 fn sum_ctx_only(ctx: &MvarCtx) -> Recipe<i64> {
     let i = range(ctx, 1, 6);
-    let mut total = scoped(&ctx, 0);
+    #[scoped(ctx)]
+    let mut total: i64;
     total += i;
     total
 }

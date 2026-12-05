@@ -31,7 +31,7 @@ pub mod registry;
 pub mod stdlib;
 
 pub use recipe::Recipe;
-pub use stdlib::{from_seq, range, read_lines, scoped, select};
+pub use stdlib::{from_seq, range, read_lines, select};
 
 /// Execution mode for an mvar pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

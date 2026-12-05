@@ -6,56 +6,57 @@ pub use entry::expand_entry;
 pub use generator::expand_generator;
 pub use mvar::expand_mvar;
 
-use crate::analyze::{OuterScopeCheck, ScopeBasis};
-use syn::{Block, Expr, Pat, Stmt};
+use crate::analyze::MvarProgram;
+use syn::{Block, Ident, Pat, Stmt};
 
-/// Rewrites the retained type-check block so function-scoped `scoped(...)`
+/// Rewrites the retained type-check block so function-scoped `#[scoped(...)]`
 /// basis borrows are checked at the top of the function (before any generator
-/// moves owned parameters) and the later `scoped(...)` call uses `&()`.
-pub(super) fn rewrite_typecheck_block(block: &Block, outer_scopes: &[OuterScopeCheck]) -> Block {
-    if outer_scopes.is_empty() {
+/// moves owned parameters), strips `#[scoped(...)]` attributes, validates
+/// dimensional bases inline, and fills in `Default::default()` for bindings
+/// without an explicit initializer.
+pub(super) fn rewrite_typecheck_block(block: &Block, program: &MvarProgram) -> Block {
+    if program.outer_scopes.is_empty() && program.keyed.is_none() {
         return block.clone();
     }
 
-    let mut new_stmts: Vec<Stmt> = Vec::with_capacity(block.stmts.len() + outer_scopes.len() * 2);
+    let mut new_stmts: Vec<Stmt> = Vec::with_capacity(
+        block.stmts.len()
+            + program
+                .outer_scopes
+                .iter()
+                .map(|c| c.basis.len())
+                .sum::<usize>()
+            + usize::from(program.keyed.is_some()),
+    );
 
-    for check in outer_scopes {
-        match &check.basis {
-            ScopeBasis::Single {
-                ident,
-                by_ref: true,
-            } => {
-                new_stmts.push(syn::parse_quote! { let _: &_ = &#ident; });
-            }
-            ScopeBasis::Single {
-                ident,
-                by_ref: false,
-            } => {
-                new_stmts.push(syn::parse_quote! { let _: &_ = #ident; });
-            }
-            ScopeBasis::Tuple(idents) => {
-                for ident in idents {
-                    new_stmts.push(syn::parse_quote! { let _ = &#ident; });
-                }
-            }
+    for check in &program.outer_scopes {
+        for ident in &check.basis {
+            new_stmts.push(syn::parse_quote! { let _ = &#ident; });
         }
     }
 
     for stmt in &block.stmts {
         let mut cloned = stmt.clone();
         if let Stmt::Local(local) = &mut cloned {
-            if let Pat::Ident(pat) = &local.pat {
-                if outer_scopes
-                    .iter()
-                    .any(|check| check.binding_name == pat.ident)
-                {
-                    if let Some(init) = &mut local.init {
-                        if let Expr::Call(call) = init.expr.as_mut() {
-                            if is_scoped_call(call) && call.args.len() == 2 {
-                                call.args[0] = syn::parse_quote! { &() };
-                            }
+            let has_scoped = local.attrs.iter().any(|a| a.path().is_ident("scoped"));
+            if has_scoped {
+                local.attrs.retain(|a| !a.path().is_ident("scoped"));
+                if let Some(binding_ident) = local_binding_ident(&local.pat) {
+                    if let Some(keyed) = &program.keyed {
+                        if keyed.name == *binding_ident {
+                            let basis = &keyed.basis;
+                            new_stmts.push(syn::parse_quote! { let _ = &#basis; });
                         }
                     }
+                }
+                if local.init.is_none() {
+                    local.init = Some(syn::LocalInit {
+                        eq_token: Default::default(),
+                        expr: Box::new(
+                            syn::parse_quote! { ::core::default::Default::default() },
+                        ),
+                        diverge: None,
+                    });
                 }
             }
         }
@@ -68,6 +69,10 @@ pub(super) fn rewrite_typecheck_block(block: &Block, outer_scopes: &[OuterScopeC
     }
 }
 
-fn is_scoped_call(call: &syn::ExprCall) -> bool {
-    matches!(call.func.as_ref(), Expr::Path(p) if p.path.is_ident("scoped"))
+fn local_binding_ident(pat: &Pat) -> Option<&Ident> {
+    match pat {
+        Pat::Ident(p) => Some(&p.ident),
+        Pat::Type(t) => local_binding_ident(&t.pat),
+        _ => None,
+    }
 }

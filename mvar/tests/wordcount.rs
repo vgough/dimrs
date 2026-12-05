@@ -1,4 +1,4 @@
-use mvar::{bind, from_seq, mvar, mvar_entry, scoped, ExecutionMode, MvarCtx, Recipe};
+use mvar::{bind, from_seq, mvar, mvar_entry, ExecutionMode, MvarCtx, Recipe};
 
 fn to_lower(word: String) -> String {
     word.to_lowercase()
@@ -10,13 +10,16 @@ fn top_word_from_lines(ctx: &MvarCtx, lines: Vec<String>) -> Recipe<(String, i32
     let word = from_seq(ctx, line.split(' ').map(str::to_string));
     let word = to_lower(word);
 
-    let mut count = scoped(&word, 0);
+    #[scoped(word)]
+    let mut count: i32;
     if !word.is_empty() {
         count += 1;
     }
 
-    let mut best = scoped(&lines, String::new());
-    let mut best_count = scoped(&lines, 0);
+    #[scoped(lines)]
+    let mut best: String;
+    #[scoped(lines)]
+    let mut best_count: i32;
     if count > best_count {
         best = word;
         best_count = count;
@@ -31,13 +34,16 @@ fn top_word_bound(ctx: &MvarCtx, lines: Vec<String>) -> (String, i32) {
     let word = from_seq(ctx, line.split(' ').map(str::to_string));
     let word = to_lower(word);
 
-    let mut count = scoped(&word, 0);
+    #[scoped(word)]
+    let mut count: i32;
     if !word.is_empty() {
         count += 1;
     }
 
-    let mut best = scoped(&lines, String::new());
-    let mut best_count = scoped(&lines, 0);
+    #[scoped(lines)]
+    let mut best: String;
+    #[scoped(lines)]
+    let mut best_count: i32;
     if count > best_count {
         best = word;
         best_count = count;
@@ -52,12 +58,14 @@ fn count_repeated_words(ctx: &MvarCtx, lines: Vec<String>) -> Recipe<i32> {
     let word = from_seq(ctx, line.split(' ').map(str::to_string));
     let word = to_lower(word);
 
-    let mut count = scoped(&word, 0);
+    #[scoped(word)]
+    let mut count: i32;
     if !word.is_empty() {
         count += 1;
     }
 
-    let mut repeated = scoped(&lines, 0);
+    #[scoped(lines)]
+    let mut repeated: i32;
     if count > 1 {
         repeated += 1;
     }

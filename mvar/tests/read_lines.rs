@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ironbeam::DirectCollectExt;
 use mvar::{
-    bind, from_seq, mvar, mvar_entry, mvar_generator, read_lines, scoped, streaming_source,
+    bind, from_seq, mvar, mvar_entry, mvar_generator, read_lines, streaming_source,
     ExecutionMode, JobConfig, MvarCtx, PCollection, Recipe,
 };
 
@@ -52,7 +52,8 @@ fn path_str(path: &Path) -> &str {
 #[mvar_entry]
 fn collect_file_lines(ctx: &MvarCtx, filename: &str) -> Recipe<Vec<String>> {
     let line = read_lines(ctx, filename);
-    let mut lines = scoped(&filename, Vec::new());
+    #[scoped(filename)]
+    let mut lines: Vec<String>;
     lines.push(line);
     lines
 }
@@ -60,7 +61,8 @@ fn collect_file_lines(ctx: &MvarCtx, filename: &str) -> Recipe<Vec<String>> {
 #[mvar_entry]
 fn collect_file_lines_direct_ref(ctx: &MvarCtx, filename: &str) -> Recipe<Vec<String>> {
     let line = read_lines(ctx, filename);
-    let mut lines = scoped(filename, Vec::new());
+    #[scoped(filename)]
+    let mut lines: Vec<_>;
     lines.push(line);
     lines
 }
@@ -68,7 +70,8 @@ fn collect_file_lines_direct_ref(ctx: &MvarCtx, filename: &str) -> Recipe<Vec<St
 #[mvar]
 fn collect_file_lines_bound(ctx: &MvarCtx, filename: &str) -> Vec<String> {
     let line = read_lines(ctx, filename);
-    let mut lines = scoped(&filename, Vec::new());
+    #[scoped(filename)]
+    let mut lines: Vec<String>;
     lines.push(line);
     lines
 }
@@ -78,13 +81,16 @@ fn top_word_in_file(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
     let line = read_lines(ctx, filename);
     let word = from_seq(ctx, line.split(' ').map(str::to_lowercase));
 
-    let mut count = scoped(&word, 0);
+    #[scoped(word)]
+    let mut count: i32;
     if !word.is_empty() {
         count += 1;
     }
 
-    let mut best = scoped(&filename, String::new());
-    let mut best_count = scoped(&filename, 0);
+    #[scoped(filename)]
+    let mut best: String;
+    #[scoped(filename)]
+    let mut best_count: i32;
     if count > best_count {
         best = word;
         best_count = count;
@@ -97,7 +103,8 @@ fn top_word_in_file(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
 fn collect_lines_from_paths(ctx: &MvarCtx, paths: Vec<String>) -> Recipe<Vec<String>> {
     let path = from_seq(ctx, paths);
     let line = read_lines(ctx, &path);
-    let mut out = scoped(&paths, Vec::new());
+    #[scoped(paths)]
+    let mut out: Vec<String>;
     out.push(line);
     out
 }

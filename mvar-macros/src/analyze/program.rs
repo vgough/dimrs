@@ -5,7 +5,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
-use syn::{Expr, Ident, Path};
+use syn::{Expr, Ident, Path, Type};
 
 /// Identifier for a pipeline stream during analysis and synthesis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -61,30 +61,12 @@ impl BindPat {
     }
 }
 
-/// Parsed basis argument of a `scoped(basis, initial)` call.
-#[derive(Clone)]
-pub enum ScopeBasis {
-    /// Single identifier: `&var` (`by_ref: true`) or `var` (`by_ref: false`).
-    Single { ident: Ident, by_ref: bool },
-    /// Tuple of identifiers under `&`, e.g. `&(min, max)` or `&(&users, &orders)`.
-    Tuple(Vec<Ident>),
-}
-
-impl ScopeBasis {
-    pub fn idents(&self) -> Vec<Ident> {
-        match self {
-            ScopeBasis::Single { ident, .. } => vec![ident.clone()],
-            ScopeBasis::Tuple(idents) => idents.clone(),
-        }
-    }
-}
-
-/// Records a function-scoped `scoped(basis, init)` binding so expansion can
+/// Records a function-scoped `#[scoped(basis, ...)]` binding so expansion can
 /// keep the retained type-check body borrow-checker-clean when parameters
 /// (e.g. `numbers: Vec<i32>`) were moved into an earlier generator.
 pub struct OuterScopeCheck {
     pub binding_name: Ident,
-    pub basis: ScopeBasis,
+    pub basis: Vec<Ident>,
 }
 
 /// Analyzed mvar program.
@@ -177,11 +159,12 @@ pub enum ProgramKind {
     },
 }
 
-/// Keyed partial reduction declared with `scoped(&basis, init)` and accumulated via `+=`.
+/// Keyed partial reduction declared with `#[scoped(basis)]` and accumulated via `+=`.
 pub struct KeyedReduction {
     pub name: Ident,
     pub basis: Ident,
-    pub init: Expr,
+    pub ty: Option<Type>,
+    pub init: Option<Expr>,
     pub filter: Option<Expr>,
     pub add_expr: Expr,
 }
@@ -205,8 +188,9 @@ pub struct Dimension {
     pub args: Punctuated<Expr, Comma>,
 }
 
-/// A function-scoped reduction binding declared with `scoped(&basis, init)`.
+/// A function-scoped reduction binding declared with `#[scoped(basis, ...)]`.
 pub struct ScopedBinding {
     pub name: Ident,
-    pub init: Expr,
+    pub ty: Option<Type>,
+    pub init: Option<Expr>,
 }

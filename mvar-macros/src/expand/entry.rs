@@ -35,7 +35,7 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
     let (impl_body, typecheck_block) = match analyze(&input) {
         Ok(program) => (
             synthesize(&input, &program, SynthesisMode::LazyRecipe),
-            rewrite_typecheck_block(&input.block, &program.outer_scopes),
+            rewrite_typecheck_block(&input.block, &program),
         ),
         Err(message) => (compile_error(&message), syn::parse_quote!({ loop {} })),
     };
