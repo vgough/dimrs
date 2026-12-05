@@ -45,7 +45,6 @@ pub fn expand_mvar(input: ItemFn) -> TokenStream {
             pub const NAME: &str = #name_const;
 
             pub #impl_sig {
-                ::mvar::MvarCtx::enter_function(ctx, NAME);
                 #impl_body
             }
         }

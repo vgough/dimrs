@@ -51,12 +51,7 @@ fn try_expand_generator(input: ItemFn) -> Result<TokenStream, String> {
         #[allow(dead_code)]
         #(#fn_attrs)*
         #fn_vis #surface_sig {
-            let __coll = #fn_ident::produce(#(#call_args),*);
-            ::mvar::MvarCtx::collect(#ctx_ident, __coll)
-                .expect("mvar generator failed")
-                .into_iter()
-                .next()
-                .expect("mvar generator produced no elements")
+            ::mvar::__private::collect_first(#ctx_ident, #fn_ident::produce(#(#call_args),*))
         }
 
         // An empty enum (rather than a unit struct) is used as the producer
@@ -72,13 +67,8 @@ fn try_expand_generator(input: ItemFn) -> Result<TokenStream, String> {
         impl #fn_ident {
             #(#fn_attrs)*
             #fn_vis #produce_sig {
-                static ENSURE_REGISTERED: ::std::sync::LazyLock<()> =
-                    ::std::sync::LazyLock::new(|| {
-                        ::mvar::registry::register_producer(::mvar::registry::ProducerEntry {
-                            name: #registry_key,
-                        });
-                    });
-                let _ = &*ENSURE_REGISTERED;
+                static __MVAR_ONCE: ::std::sync::Once = ::std::sync::Once::new();
+                ::mvar::registry::ensure_registered(&__MVAR_ONCE, #registry_key);
                 #orig_block
             }
         }

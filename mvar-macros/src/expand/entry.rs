@@ -41,7 +41,6 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
     };
 
     let call_args = forward_args(&input.sig)?;
-    let ctx_ident = &call_args[0];
     let module_ident = fn_module_ident(fn_ident);
     let name_const = format_ident!("__MVAR_NAME_{}", fn_ident);
     let impl_ident = mvar_impl_ident();
@@ -81,7 +80,6 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
             pub const NAME: &str = #name_const;
 
             pub #impl_sig {
-                ::mvar::MvarCtx::enter_function(#ctx_ident, NAME);
                 #impl_body
             }
         }

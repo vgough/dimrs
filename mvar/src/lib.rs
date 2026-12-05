@@ -23,11 +23,12 @@ pub use mvar_macros::{bind, mvar, mvar_entry, mvar_fn, mvar_generator};
 
 #[doc(hidden)]
 pub mod __private {
-    pub use ironbeam::v5::prelude::*;
+    pub use crate::runtime::*;
 }
 
 pub mod recipe;
 pub mod registry;
+mod runtime;
 pub mod stdlib;
 
 pub use recipe::Recipe;
@@ -236,36 +237,4 @@ where
             },
         )
         .expect("mvar: failed to create streaming source")
-}
-
-/// Generic closure-driven combiner used by macro-expanded reductions.
-pub struct Fold<Init, Step, Merge> {
-    pub init: Init,
-    pub step: Step,
-    pub merge: Merge,
-}
-
-impl<V, A, Init, Step, Merge> ironbeam::CombineFn<V, A, A> for Fold<Init, Step, Merge>
-where
-    V: Element,
-    A: Element + Clone,
-    Init: Fn() -> A + Send + Sync + 'static,
-    Step: Fn(A, V) -> A + Send + Sync + 'static,
-    Merge: Fn(A, A) -> A + Send + Sync + 'static,
-{
-    fn create(&self) -> A {
-        (self.init)()
-    }
-
-    fn add_input(&self, acc: &mut A, v: V) {
-        *acc = (self.step)(acc.clone(), v);
-    }
-
-    fn merge(&self, acc: &mut A, other: A) {
-        *acc = (self.merge)(acc.clone(), other);
-    }
-
-    fn finish(&self, acc: A) -> A {
-        acc
-    }
 }

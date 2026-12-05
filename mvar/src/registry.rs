@@ -45,6 +45,12 @@ pub fn register_producer(entry: ProducerEntry) {
         .insert(entry.name, entry);
 }
 
+/// Ensures `name` is registered once using the caller's static `Once`.
+#[doc(hidden)]
+pub fn ensure_registered(once: &'static std::sync::Once, name: &'static str) {
+    once.call_once(|| register_producer(ProducerEntry { name }));
+}
+
 /// Returns the registered producer entry for `name`, if any.
 pub fn get_producer(name: &str) -> Option<ProducerEntry> {
     registry()
