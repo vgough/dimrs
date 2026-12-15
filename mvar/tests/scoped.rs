@@ -127,6 +127,66 @@ fn bound_typed_default(ctx: &MvarCtx, min: i64, max: i64) -> i64 {
     total
 }
 
+#[mvar_entry]
+fn bare_scoped_sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
+    let i = range(ctx, min, max);
+    #[scoped]
+    let mut total: i64;
+    total += i;
+    total
+}
+
+#[mvar_entry]
+fn bare_scoped_ctx_only(ctx: &MvarCtx) -> Recipe<i64> {
+    let i = range(ctx, 1, 6);
+    #[scoped]
+    let mut total: i64;
+    total += i;
+    total
+}
+
+#[mvar_entry]
+fn bare_scoped_mixed_with_explicit(ctx: &MvarCtx, words: Vec<String>) -> Recipe<(String, i32)> {
+    let word = from_seq(ctx, words);
+    #[scoped(word)]
+    let mut count: i32;
+    count += 1;
+
+    #[scoped]
+    let mut best: String;
+    #[scoped(words)]
+    let mut best_count: i32;
+    if count > best_count {
+        best = word;
+        best_count = count;
+    }
+
+    (best, best_count)
+}
+
+#[mvar]
+fn bound_bare_scoped(ctx: &MvarCtx, min: i64, max: i64) -> i64 {
+    let i = range(ctx, min, max);
+    #[scoped]
+    let mut total: i64 = 10;
+    total += i;
+    total
+}
+
+#[test]
+fn bare_scoped_is_function_scope() {
+    let ctx = MvarCtx::new();
+    assert_eq!(bare_scoped_sum(&ctx, 1, 4).unwrap(), 6);
+    assert_eq!(bare_scoped_ctx_only(&ctx).unwrap(), 15);
+    assert_eq!(bind!(bound_bare_scoped)(&ctx, 1, 4), 16);
+
+    let words = ["a", "b", "a", "c", "a", "b"].map(str::to_string).to_vec();
+    assert_eq!(
+        bare_scoped_mixed_with_explicit(&ctx, words).unwrap(),
+        ("a".to_string(), 3)
+    );
+}
+
 #[test]
 fn sum_default_and_override() {
     let ctx = MvarCtx::new();

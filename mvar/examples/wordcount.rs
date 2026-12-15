@@ -37,10 +37,11 @@ fn top_word(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
         count += 1;
     }
 
-    // Reduce again scoped to the input filename to get the most frequent word.
-    #[scoped(filename)]
+    // Reduce again, scoped to the whole function call (the input filename),
+    // to get the most frequent word.
+    #[scoped]
     let mut best: String;
-    #[scoped(filename)]
+    #[scoped]
     let mut best_count: i32;
     if count > best_count {
         best = word;

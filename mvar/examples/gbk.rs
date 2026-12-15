@@ -32,7 +32,7 @@ fn join(ctx: &MvarCtx, users: Vec<(String, String)>, orders: Vec<(String, u32)>)
     select(user.0 == order.0); // inner join of two required variables
     println!("{user:?} {order:?}");
 
-    #[scoped(users, orders)]
+    #[scoped]
     let mut count: u64;
     count += 1;
     count

@@ -111,7 +111,19 @@ fn analyze_block(
                                 .to_string(),
                         );
                     }
-                    let basis_idents = parse_scoped_attr(scoped_attr)?;
+                    // Bare `#[scoped]` scopes the binding to the whole function: its
+                    // basis is every non-ctx parameter.
+                    let (basis_idents, function_scoped) = match parse_scoped_attr(scoped_attr)? {
+                        Some(idents) => (idents, false),
+                        None => (
+                            fn_params
+                                .iter()
+                                .filter(|id| *id != ctx_name)
+                                .cloned()
+                                .collect::<Vec<_>>(),
+                            true,
+                        ),
+                    };
                     let init_expr = match &local.init {
                         Some(init) => {
                             if init.diverge.is_some() {
@@ -126,16 +138,15 @@ fn analyze_block(
                     };
                     let active_pat = &active_streams[0].pat;
 
-                    if let Some(id) = basis_idents
-                        .iter()
-                        .find(|id| active_pat.contains(id) && fn_params.contains(id))
-                    {
+                    if let Some(id) = basis_idents.iter().find(|id| {
+                        !function_scoped && active_pat.contains(id) && fn_params.contains(id)
+                    }) {
                         return Err(format!(
                             "#[scoped(...)] basis `{id}` is ambiguous: it is both a dimensional binding and a function parameter; rename the dimensional binding"
                         ));
                     }
 
-                    if basis_idents.iter().any(|id| active_pat.contains(id)) {
+                    if !function_scoped && basis_idents.iter().any(|id| active_pat.contains(id)) {
                         if basis_idents.len() == 1 && active_pat.contains(&basis_idents[0]) {
                             if !outer_bindings.is_empty() {
                                 return Err(
@@ -172,7 +183,9 @@ fn analyze_block(
                                     .to_string(),
                             );
                         }
-                        if !outer_scopes.is_empty() && outer_scopes[0].basis != basis_idents {
+                        if !outer_scopes.is_empty()
+                            && !same_basis(&outer_scopes[0].basis, &basis_idents, ctx_name)
+                        {
                             return Err(
                                 "multiple outer #[scoped(...)] bindings in the same reduction must share the same scope basis"
                                     .to_string(),
@@ -849,19 +862,37 @@ fn parse_dimension(name: &syn::Ident, expr: &Expr) -> Result<Dimension, String> 
     })
 }
 
-fn parse_scoped_attr(attr: &syn::Attribute) -> Result<Vec<syn::Ident>, String> {
+/// Parses a `#[scoped(...)]` attribute into its basis identifiers.
+///
+/// Bare `#[scoped]` is shorthand for function scope and returns `None`.
+fn parse_scoped_attr(attr: &syn::Attribute) -> Result<Option<Vec<syn::Ident>>, String> {
+    if matches!(attr.meta, syn::Meta::Path(_)) {
+        return Ok(None);
+    }
     let args = attr
         .parse_args_with(
             syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated,
         )
         .map_err(|_| {
-            "#[scoped(...)] expects one or more basis identifiers, e.g. #[scoped(word)] or #[scoped(min, max)]"
+            "#[scoped(...)] expects one or more basis identifiers, e.g. #[scoped(word)] or #[scoped(min, max)], or bare #[scoped] for function scope"
                 .to_string()
         })?;
     if args.is_empty() {
-        return Err("#[scoped(...)] requires at least one basis identifier".to_string());
+        return Err("#[scoped()] requires at least one basis identifier; use bare #[scoped] for function scope".to_string());
     }
-    Ok(args.into_iter().collect())
+    Ok(Some(args.into_iter().collect()))
+}
+
+/// Compares two function-scope bases as sets, ignoring `ctx`, so `#[scoped]`,
+/// `#[scoped(b, a)]` and `#[scoped(ctx, a, b)]` all match in a function with
+/// parameters `ctx`, `a` and `b`.
+fn same_basis(a: &[syn::Ident], b: &[syn::Ident], ctx_name: &syn::Ident) -> bool {
+    let covers = |x: &[syn::Ident], y: &[syn::Ident]| {
+        x.iter()
+            .filter(|id| *id != ctx_name)
+            .all(|id| y.contains(id))
+    };
+    covers(a, b) && covers(b, a)
 }
 
 fn parse_assign_add_target_from_block(block: &Block, target: &syn::Ident) -> Result<Expr, String> {

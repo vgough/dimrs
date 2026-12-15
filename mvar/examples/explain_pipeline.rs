@@ -13,7 +13,7 @@ use mvar::{from_seq, mvar_entry, select, JobConfig, MvarCtx, Recipe};
 fn elementwise(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
     let value = from_seq(ctx, numbers);
     let value = value * 2;
-    #[scoped(numbers)]
+    #[scoped]
     let mut result: Vec<i32>;
     if value % 3 == 0 {
         result.push(value);
@@ -28,7 +28,7 @@ fn fruit_counts(ctx: &MvarCtx, fruit: Vec<String>) -> Recipe<Vec<(String, i32)>>
     let mut count: i32;
     count += 1;
 
-    #[scoped(fruit)]
+    #[scoped]
     let mut result: Vec<(String, i32)>;
     result.push((name, count));
     result
@@ -42,7 +42,7 @@ fn fused_pipeline(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<(i32, i32)>> {
     let value = value + 10;
     select(value % 5 == 0);
 
-    #[scoped(numbers)]
+    #[scoped]
     let mut result: Vec<(i32, i32)>;
     result.push((value / 100, value));
     result
