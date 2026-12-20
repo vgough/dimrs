@@ -1,4 +1,6 @@
-use crate::analyze::{BindPat, KeyedReduction, MvarProgram, ProgramKind, StreamId, StreamOp};
+use crate::analyze::{
+    BindPat, JoinKind, KeyedReduction, MvarProgram, ProgramKind, StreamId, StreamOp,
+};
 use crate::naming::producer_path;
 use crate::synthesize::SynthesisMode;
 use proc_macro2::TokenStream;
@@ -427,31 +429,40 @@ fn synthesize_stream_ops(program: &MvarProgram) -> TokenStream {
                 })?;
             }
         }
-        StreamOp::JoinInner {
+        StreamOp::Join {
+            kind,
             out_id,
             left,
             left_pat,
-            left_key,
+            left_keys,
             right,
             right_pat,
-            right_key,
+            right_keys,
         } => {
             let out_ident = stream_ident(*out_id);
             let left_ident = stream_ident(*left);
             let right_ident = stream_ident(*right);
             let l_pat = left_pat.to_tokens();
             let r_pat = right_pat.to_tokens();
+            let l_key = synthesize_key_expr(left_keys);
+            let r_key = synthesize_key_expr(right_keys);
+            let join_fn = match kind {
+                JoinKind::Inner => format_ident!("join_inner"),
+                JoinKind::Left => format_ident!("join_left"),
+                JoinKind::Right => format_ident!("join_right"),
+                JoinKind::Full => format_ident!("join_full"),
+            };
             quote! {
-                let #out_ident = ::mvar::__private::join_inner(
+                let #out_ident = ::mvar::__private::#join_fn(
                     #ctx_name,
                     #left_ident,
                     |#l_pat| {
-                        let __key = ::core::clone::Clone::clone(&(#left_key));
+                        let __key = #l_key;
                         (__key, #l_pat)
                     },
                     #right_ident,
                     |#r_pat| {
-                        let __key = ::core::clone::Clone::clone(&(#right_key));
+                        let __key = #r_key;
                         (__key, #r_pat)
                     },
                 )?;
@@ -463,5 +474,12 @@ fn synthesize_stream_ops(program: &MvarProgram) -> TokenStream {
     quote! {
         #(#op_tokens)*
         let __dim = #final_ident;
+    }
+}
+
+fn synthesize_key_expr(keys: &[Expr]) -> TokenStream {
+    match keys {
+        [single] => quote! { ::core::clone::Clone::clone(&(#single)) },
+        many => quote! { ( #( ::core::clone::Clone::clone(&(#many)) ),* ) },
     }
 }

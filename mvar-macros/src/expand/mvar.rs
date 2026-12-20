@@ -29,7 +29,7 @@ pub fn expand_mvar(input: ItemFn) -> TokenStream {
     impl_sig.ident = impl_ident;
 
     quote! {
-        #[allow(dead_code)]
+        #[allow(dead_code, clippy::vec_init_then_push)]
         #(#fn_attrs)*
         #fn_vis #fn_sig #typecheck_block
 

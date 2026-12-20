@@ -65,7 +65,7 @@ fn try_expand_entry(input: ItemFn) -> Result<TokenStream, String> {
 
         // Retained so the author's sequential body still type-checks; never
         // called at runtime (the public function above builds the lazy pipeline).
-        #[allow(dead_code)]
+        #[allow(dead_code, clippy::vec_init_then_push)]
         #typecheck_sig #typecheck_block
 
         #[doc(hidden)]

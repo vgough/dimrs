@@ -57,4 +57,11 @@ pub fn range(ctx: &MvarCtx, min: i64, max: i64) -> PCollection<i64> {
 /// When `cond` equates keys from two independent dimensions (for example,
 /// `select(user.0 == order.0)`), the macro compiles it into an inner join.
 /// When `cond` references a single dimension, it compiles into a filter.
+///
+/// Annotating a `select(...)` statement with `#[or_default(var, ...)]` turns
+/// unmatched rows for the listed variable(s) into `Default::default()`, enabling
+/// left, right, and full outer joins (for example,
+/// `#[or_default(order)] select(user.0 == order.0);`). Annotated `select(...)`
+/// calls only allow equality join clauses (`lhs == rhs`); place filter
+/// predicates in a separate `select(...)` statement.
 pub fn select(_cond: bool) {}

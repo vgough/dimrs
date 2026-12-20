@@ -77,7 +77,17 @@ pub struct MvarProgram {
     pub final_pat: BindPat,
     pub keyed: Option<KeyedReduction>,
     pub outer_scopes: Vec<OuterScopeCheck>,
+    pub has_or_default: bool,
     pub kind: ProgramKind,
+}
+
+/// Join semantics for a [`StreamOp::Join`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinKind {
+    Inner,
+    Left,
+    Right,
+    Full,
 }
 
 /// A pipeline operation that creates or transforms a stream.
@@ -114,15 +124,17 @@ pub enum StreamOp {
         input_pat: BindPat,
         effect: Expr,
     },
-    /// Equi-join between two independent streams: `select(<left_key> == <right_key>)`.
-    JoinInner {
+    /// Equi-join between two independent streams: `select(<left_key> == <right_key>)`,
+    /// optionally annotated with `#[or_default(...)]` for left/right/full outer joins.
+    Join {
+        kind: JoinKind,
         out_id: StreamId,
         left: StreamId,
         left_pat: BindPat,
-        left_key: Expr,
+        left_keys: Vec<Expr>,
         right: StreamId,
         right_pat: BindPat,
-        right_key: Expr,
+        right_keys: Vec<Expr>,
     },
 }
 

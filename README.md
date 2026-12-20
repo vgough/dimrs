@@ -125,6 +125,10 @@ In `mvar`, each dimensional variable belongs to an active stream backed by an Ir
 - **`select(...)` filtering and joins**:
   - A predicate referencing a single stream compiles to a `filter`.
   - An equality predicate (`lhs == rhs`) spanning two distinct streams compiles to an **inner join** (`join_inner_named`), merging their binding patterns so both variables stay in scope.
+  - Annotating a `select(...)` statement with `#[or_default(var, ...)]` allows the listed variable(s) to take `Default::default()` when unmatched, compiling to **left**, **right**, or **full outer joins** (`join_left_named`, `join_right_named`, `join_full_named`), including N-way equality joins and composite tuple keys.
+    - Annotated `select(...)` statements only allow equality join clauses (`lhs == rhs`); place pre- or post-join filters in separate `select(...)` statements so evaluation order is explicit.
+    - Defaulted variables must implement `Default`, and all variables belonging to an already-joined stream must be listed together to default that side.
+    - Because unmatched rows hold `Default::default()` rather than `None`, counts like `count += 1` still see unmatched rows and later joins keyed on a defaulted variable can match real default keys.
   - Conjunctions (`&&`) are split into clauses and processed iteratively, supporting N-way chained joins in a single `select(...)` or across multiple `select(...)` calls.
   - Unjoined independent dimensions do **not** form an implicit Cartesian product — analysis rejects reducing, deriving from, inspecting, or chaining across multiple unjoined streams until they are joined via `select(lhs == rhs)`.
 - **Side-effects**: Statements referencing an active stream become pass-through `inspect` stages when followed by further pipeline stages or reductions, or terminal `foreach` stages when no reduction is declared.
@@ -143,7 +147,7 @@ The workspace compiles against Ironbeam v5 (`v5.0.0`) via runtime helpers in `mv
 | Side-effect before reduction (`inspect`) / terminal `foreach` | `map_named` |
 | Single-stream `select(...)` / `if` guard | `filter_named` |
 | Dependent generator (`ctx` first arg referencing stream) | `flat_map_named` |
-| Equi-join `select(lhs == rhs)` | `map_named` (key) + `join_inner_named` + `map_named` (flatten) |
+| Equi-join `select(lhs == rhs)` (with optional `#[or_default(...)]`) | `map_named` (key) + `join_{inner,left,right,full}_named` + `map_named` (flatten) |
 | Keyed `#[scoped(dim)]` | `sum_per_key_named` (plus `map_named` for explicit initializer) |
 | Function-scoped `#[scoped]` sum | `sum_globally_named` |
 | Function-scoped `#[scoped]` conditional fold | `combine_globally_lifted_named` |
@@ -176,7 +180,7 @@ For third-party generators, `#[mvar_generator]` splits a function `fn foo(ctx: &
 
 Internally, analysis tracks active streams (`StreamId` + nested `BindPat`) and lowers the body into an IR (`MvarProgram`) consisting of:
 
-- `ops: Vec<StreamOp>` (`Source`, `FlatMap`, `Map`, `Filter`, `Inspect`, `JoinInner`),
+- `ops: Vec<StreamOp>` (`Source`, `FlatMap`, `Map`, `Filter`, `Inspect`, `Join`),
 - optional `keyed: Option<KeyedReduction>`, and
 - terminal `kind: ProgramKind` (`Sum`, `Collect`, `ConditionalReduce`, or `Foreach`).
 
@@ -187,7 +191,7 @@ Internally, analysis tracks active streams (`StreamId` + nested `BindPat`) and l
 Synthesis (`mvar-macros/src/synthesize/ironbeam.rs`) emits calls to `mvar::__private` runtime helpers (`mvar/src/runtime.rs`) instead of raw loops:
 
 1. **Enter pipeline**: `build_recipe` (for `#[mvar_entry]`) or `run_eager` (for `#[mvar]`) calls `MvarCtx::enter_function` to record the active function name and reset the context's `Pipeline`.
-2. **Build stream graph**: Each `Source` calls `<gen>::produce(...)`, followed by `flat_map_gen`, `map`, `filter`, `inspect`, and `join_inner` according to `ops`.
+2. **Build stream graph**: Each `Source` calls `<gen>::produce(...)`, followed by `flat_map_gen`, `map`, `filter`, `inspect`, and `join_{inner,left,right,full}` according to `ops`.
 3. **Apply reductions / sinks**: Emits `sum_per_key` (or `sum_per_key_with_init`) for keyed reductions, then `sum_globally`, `fold_globally`, `foreach`, or collection into the target accumulator.
 4. **Wrap execution**:
    - `#[mvar_entry]` attaches a terminal `.output(...)` node and returns a **lazy** `Recipe<T, E>`. Methods such as `.explain()`, `.explain_with(&JobConfig)`, `.plan()`, `.plan_with(&JobConfig)`, `.graph()`, and `.validate()` inspect the Ironbeam graph without executing it or opening streaming sources. Accessing the value (`.run()`, `.unwrap()`, `.as_ref()`, etc.) runs the pipeline through `DirectRunner::run_collect` using the configured `ExecutionMode` (`Sequential` or `Parallel`) and caches the result.
@@ -202,7 +206,7 @@ Synthesis (`mvar-macros/src/synthesize/ironbeam.rs`) emits calls to `mvar::__pri
   - `range(ctx, min, max)` — half-open integer range `[min, max)` via `source`.
   - `from_seq(ctx, iter)` — any `IntoIterator<Item = T>` via `source`.
   - `read_lines(ctx, filename)` — lazy line-by-line file streaming via `streaming_source`.
-  - `select(cond)` — filter or equi-join constraint.
+  - `select(cond)` — filter or equi-join constraint (supports `#[or_default(var, ...)]` for outer joins).
 - **Execution mode**: Create the context with `MvarCtx::new()` (default `ExecutionMode::Sequential`) or `MvarCtx::with_mode(ExecutionMode::Parallel)`.
 
 ## Running Tests and Examples
@@ -215,12 +219,13 @@ cargo nextest run
 # or: cargo test --workspace
 ```
 
-Run any of the included examples (`linear`, `collect`, `gbk`, `wordcount`, `explain_pipeline`):
+Run any of the included examples (`linear`, `collect`, `gbk`, `select`, `wordcount`, `explain_pipeline`):
 
 ```bash
 cargo run -p mvar --example linear
 cargo run -p mvar --example collect
 cargo run -p mvar --example gbk
+cargo run -p mvar --example select
 cargo run -p mvar --example wordcount
 cargo run -p mvar --example explain_pipeline
 # or: task example -- explain_pipeline

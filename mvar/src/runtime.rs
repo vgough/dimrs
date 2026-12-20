@@ -142,6 +142,77 @@ where
         .map_named(&ctx.next_key("join_flatten"), |(_, (l, r))| (l, r))?)
 }
 
+/// Left-joins `left` and `right` by keys, filling unmatched right values with `R::default()`.
+pub fn join_left<K, L, R>(
+    ctx: &MvarCtx,
+    left: PCollection<L>,
+    left_kv: impl Fn(L) -> (K, L) + Send + Sync + 'static,
+    right: PCollection<R>,
+    right_kv: impl Fn(R) -> (K, R) + Send + Sync + 'static,
+) -> anyhow::Result<PCollection<(L, R)>>
+where
+    K: Element + Eq + Hash + Clone,
+    L: Element + Clone,
+    R: Element + Clone + Default,
+{
+    let jl = left.map_named(&ctx.next_key("key_by"), left_kv)?;
+    let jr = right.map_named(&ctx.next_key("key_by"), right_kv)?;
+    Ok(jl
+        .join_left_named(&ctx.next_key("join_left"), &jr)?
+        .map_named(&ctx.next_key("join_flatten"), |(_, (l, r))| {
+            (l, r.unwrap_or_default())
+        })?)
+}
+
+/// Right-joins `left` and `right` by keys, filling unmatched left values with `L::default()`.
+pub fn join_right<K, L, R>(
+    ctx: &MvarCtx,
+    left: PCollection<L>,
+    left_kv: impl Fn(L) -> (K, L) + Send + Sync + 'static,
+    right: PCollection<R>,
+    right_kv: impl Fn(R) -> (K, R) + Send + Sync + 'static,
+) -> anyhow::Result<PCollection<(L, R)>>
+where
+    K: Element + Eq + Hash + Clone,
+    L: Element + Clone + Default,
+    R: Element + Clone,
+{
+    let jl = left.map_named(&ctx.next_key("key_by"), left_kv)?;
+    let jr = right.map_named(&ctx.next_key("key_by"), right_kv)?;
+    Ok(jl
+        .join_right_named(&ctx.next_key("join_right"), &jr)?
+        .map_named(&ctx.next_key("join_flatten"), |(_, (l, r))| {
+            (l.unwrap_or_default(), r)
+        })?)
+}
+
+/// Full-outer-joins `left` and `right` by keys, filling unmatched values with `Default::default()`.
+pub fn join_full<K, L, R>(
+    ctx: &MvarCtx,
+    left: PCollection<L>,
+    left_kv: impl Fn(L) -> (K, L) + Send + Sync + 'static,
+    right: PCollection<R>,
+    right_kv: impl Fn(R) -> (K, R) + Send + Sync + 'static,
+) -> anyhow::Result<PCollection<(L, R)>>
+where
+    K: Element + Eq + Hash + Clone,
+    L: Element + Clone + Default,
+    R: Element + Clone + Default,
+{
+    let jl = left.map_named(&ctx.next_key("key_by"), left_kv)?;
+    let jr = right.map_named(&ctx.next_key("key_by"), right_kv)?;
+    Ok(jl
+        .join_full_named(&ctx.next_key("join_full"), &jr)?
+        .map_named(&ctx.next_key("join_flatten"), |(_, (l, r))| {
+            (l.unwrap_or_default(), r.unwrap_or_default())
+        })?)
+}
+
+/// Compile-time helper used in retained type-check bodies to verify `Default`
+/// bounds for `#[or_default(...)]` variables at the `select(...)` site.
+#[inline]
+pub fn assert_default<T: Default>(_: &T) {}
+
 /// Sums all elements in `dim` globally.
 pub fn sum_globally<T>(ctx: &MvarCtx, dim: PCollection<T>) -> anyhow::Result<PCollection<T>>
 where

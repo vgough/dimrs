@@ -1,8 +1,8 @@
 mod program;
 
 pub use program::{
-    BindPat, Dimension, KeyedReduction, MvarProgram, OuterScopeCheck, ProgramKind, ScopedAssign,
-    ScopedBinding, StreamId, StreamOp,
+    BindPat, Dimension, JoinKind, KeyedReduction, MvarProgram, OuterScopeCheck, ProgramKind,
+    ScopedAssign, ScopedBinding, StreamId, StreamOp,
 };
 
 use syn::{BinOp, Block, Expr, ItemFn, Pat, Stmt};
@@ -69,10 +69,21 @@ fn analyze_block(
     let mut sum_expr: Option<Expr> = None;
     let mut push_expr: Option<Expr> = None;
     let mut effects: Vec<Expr> = Vec::new();
+    let mut has_or_default = false;
 
     for stmt in body_stmts {
         match stmt {
             Stmt::Local(local) => {
+                if local
+                    .attrs
+                    .iter()
+                    .any(|attr| attr.path().is_ident("or_default"))
+                {
+                    return Err(
+                        "#[or_default(...)] can only be applied to select(...) statements"
+                            .to_string(),
+                    );
+                }
                 let (pat, pat_ty) = match &local.pat {
                     Pat::Ident(pat) => (pat, None),
                     Pat::Type(pat_type) => match pat_type.pat.as_ref() {
@@ -315,6 +326,16 @@ fn analyze_block(
                 }
             }
             Stmt::Expr(Expr::If(if_expr), _) => {
+                if if_expr
+                    .attrs
+                    .iter()
+                    .any(|attr| attr.path().is_ident("or_default"))
+                {
+                    return Err(
+                        "#[or_default(...)] can only be applied to select(...) statements"
+                            .to_string(),
+                    );
+                }
                 if !effects.is_empty() {
                     return Err(
                         "cannot mix foreach side-effects with conditional reduction".to_string()
@@ -361,10 +382,29 @@ fn analyze_block(
                             "select(...) must appear before reduction statements".to_string()
                         );
                     }
+                    let or_default = match expr {
+                        Expr::Call(call) => parse_or_default_attrs(&call.attrs)?,
+                        _ => Vec::new(),
+                    };
+                    if !or_default.is_empty() {
+                        has_or_default = true;
+                    }
                     flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
                     let cond = parse_select(expr)?;
-                    apply_select(&cond, &mut active_streams, &mut ops, &mut next_stream_id)?;
+                    apply_select(
+                        &cond,
+                        &or_default,
+                        &mut active_streams,
+                        &mut ops,
+                        &mut next_stream_id,
+                    )?;
                     continue;
+                }
+                if expr_has_attr(expr, "or_default") {
+                    return Err(
+                        "#[or_default(...)] can only be applied to select(...) statements"
+                            .to_string(),
+                    );
                 }
                 if let Some((keyed_name, _, _, _)) = &keyed_decl {
                     if outer_bindings.is_empty() {
@@ -406,6 +446,16 @@ fn analyze_block(
                 }
             }
             Stmt::Macro(mac) => {
+                if mac
+                    .attrs
+                    .iter()
+                    .any(|attr| attr.path().is_ident("or_default"))
+                {
+                    return Err(
+                        "#[or_default(...)] can only be applied to select(...) statements"
+                            .to_string(),
+                    );
+                }
                 if keyed_decl.is_some()
                     || !outer_bindings.is_empty()
                     || outer_if.is_some()
@@ -422,6 +472,12 @@ fn analyze_block(
             }
             _ => return Err("unsupported statement in mvar function body".to_string()),
         }
+    }
+
+    if expr_has_attr(&return_expr, "or_default") {
+        return Err(
+            "#[or_default(...)] can only be applied to select(...) statements".to_string(),
+        );
     }
 
     if active_streams.is_empty() {
@@ -617,6 +673,7 @@ fn analyze_block(
         final_pat,
         keyed,
         outer_scopes,
+        has_or_default,
         kind,
     })
 }
@@ -651,14 +708,109 @@ fn split_conjunction(expr: &Expr, out: &mut Vec<Expr>) {
     }
 }
 
+/// Parses `#[or_default(var1, var2, ...)]` attributes on a `select(...)` statement.
+pub(crate) fn parse_or_default_attrs(attrs: &[syn::Attribute]) -> Result<Vec<syn::Ident>, String> {
+    let matching: Vec<&syn::Attribute> = attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("or_default"))
+        .collect();
+    if matching.is_empty() {
+        return Ok(Vec::new());
+    }
+    if matching.len() > 1 {
+        return Err("duplicate #[or_default(...)] attribute on select(...)".to_string());
+    }
+    let attr = matching[0];
+    if matches!(attr.meta, syn::Meta::Path(_)) {
+        return Err(
+            "#[or_default(...)] requires one or more variable names, e.g. #[or_default(order)]"
+                .to_string(),
+        );
+    }
+    let args = attr
+        .parse_args_with(
+            syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated,
+        )
+        .map_err(|_| {
+            "#[or_default(...)] expects one or more variable identifiers, e.g. #[or_default(order)] or #[or_default(user, order)]"
+                .to_string()
+        })?;
+    if args.is_empty() {
+        return Err(
+            "#[or_default()] requires at least one variable name, e.g. #[or_default(order)]"
+                .to_string(),
+        );
+    }
+    let mut idents: Vec<syn::Ident> = Vec::with_capacity(args.len());
+    for ident in args {
+        if idents.contains(&ident) {
+            return Err(format!(
+                "duplicate variable `{ident}` in #[or_default(...)]"
+            ));
+        }
+        idents.push(ident);
+    }
+    Ok(idents)
+}
+
+fn expr_has_attr(expr: &Expr, name: &str) -> bool {
+    let attrs: &[syn::Attribute] = match expr {
+        Expr::Array(e) => &e.attrs,
+        Expr::Assign(e) => &e.attrs,
+        Expr::Async(e) => &e.attrs,
+        Expr::Await(e) => &e.attrs,
+        Expr::Binary(e) => &e.attrs,
+        Expr::Block(e) => &e.attrs,
+        Expr::Break(e) => &e.attrs,
+        Expr::Call(e) => &e.attrs,
+        Expr::Cast(e) => &e.attrs,
+        Expr::Closure(e) => &e.attrs,
+        Expr::Const(e) => &e.attrs,
+        Expr::Continue(e) => &e.attrs,
+        Expr::Field(e) => &e.attrs,
+        Expr::ForLoop(e) => &e.attrs,
+        Expr::Group(e) => &e.attrs,
+        Expr::If(e) => &e.attrs,
+        Expr::Index(e) => &e.attrs,
+        Expr::Infer(e) => &e.attrs,
+        Expr::Let(e) => &e.attrs,
+        Expr::Lit(e) => &e.attrs,
+        Expr::Loop(e) => &e.attrs,
+        Expr::Macro(e) => &e.attrs,
+        Expr::Match(e) => &e.attrs,
+        Expr::MethodCall(e) => &e.attrs,
+        Expr::Paren(e) => &e.attrs,
+        Expr::Path(e) => &e.attrs,
+        Expr::Range(e) => &e.attrs,
+        Expr::Reference(e) => &e.attrs,
+        Expr::Repeat(e) => &e.attrs,
+        Expr::Return(e) => &e.attrs,
+        Expr::Struct(e) => &e.attrs,
+        Expr::Try(e) => &e.attrs,
+        Expr::TryBlock(e) => &e.attrs,
+        Expr::Tuple(e) => &e.attrs,
+        Expr::Unary(e) => &e.attrs,
+        Expr::Unsafe(e) => &e.attrs,
+        Expr::While(e) => &e.attrs,
+        Expr::Yield(e) => &e.attrs,
+        _ => &[],
+    };
+    attrs.iter().any(|attr| attr.path().is_ident(name))
+}
+
 fn apply_select(
     cond: &Expr,
+    or_default: &[syn::Ident],
     active_streams: &mut Vec<ActiveStream>,
     ops: &mut Vec<StreamOp>,
     next_stream_id: &mut usize,
 ) -> Result<(), String> {
     if active_streams.is_empty() {
         return Err("select(...) must appear after a dimensional binding".to_string());
+    }
+
+    if !or_default.is_empty() {
+        return apply_or_default_select(cond, or_default, active_streams, ops, next_stream_id);
     }
 
     let mut pending = Vec::new();
@@ -694,14 +846,15 @@ fn apply_select(
                         let out_id = StreamId(*next_stream_id);
                         *next_stream_id += 1;
 
-                        ops.push(StreamOp::JoinInner {
+                        ops.push(StreamOp::Join {
+                            kind: JoinKind::Inner,
                             out_id,
                             left: left_stream.id,
                             left_pat: left_stream.pat.clone(),
-                            left_key: (*bin.left).clone(),
+                            left_keys: vec![(*bin.left).clone()],
                             right: right_stream.id,
                             right_pat: right_stream.pat.clone(),
-                            right_key: (*bin.right).clone(),
+                            right_keys: vec![(*bin.right).clone()],
                         });
                         active_streams.push(ActiveStream {
                             id: out_id,
@@ -758,6 +911,237 @@ fn apply_select(
         }
 
         pending = next_pending;
+    }
+
+    Ok(())
+}
+
+fn apply_or_default_select(
+    cond: &Expr,
+    or_default: &[syn::Ident],
+    active_streams: &mut Vec<ActiveStream>,
+    ops: &mut Vec<StreamOp>,
+    next_stream_id: &mut usize,
+) -> Result<(), String> {
+    for id in or_default {
+        if !active_streams.iter().any(|s| s.pat.contains(id)) {
+            return Err(format!(
+                "#[or_default(...)] variable `{id}` is not an active dimensional binding"
+            ));
+        }
+    }
+
+    let mut pending = Vec::new();
+    split_conjunction(cond, &mut pending);
+
+    for clause in &pending {
+        if !matches!(strip_parens(clause), Expr::Binary(bin) if matches!(bin.op, BinOp::Eq(_))) {
+            return Err(
+                "#[or_default(...)] select(...) only supports equality join clauses (lhs == rhs); move filter predicates to a separate select(...)"
+                    .to_string(),
+            );
+        }
+    }
+
+    let mut used_defaults: Vec<syn::Ident> = Vec::new();
+    let mut partial_hints: Vec<(syn::Ident, Vec<syn::Ident>)> = Vec::new();
+
+    while !pending.is_empty() {
+        let mut chosen: Option<(StreamId, StreamId)> = None;
+        for clause in &pending {
+            if let Expr::Binary(bin) = strip_parens(clause) {
+                if matches!(bin.op, BinOp::Eq(_)) {
+                    let left_refs = referenced_streams(&bin.left, active_streams);
+                    let right_refs = referenced_streams(&bin.right, active_streams);
+                    if left_refs.len() == 1
+                        && right_refs.len() == 1
+                        && left_refs[0] != right_refs[0]
+                    {
+                        chosen = Some((left_refs[0], right_refs[0]));
+                        break;
+                    }
+                }
+            }
+        }
+
+        let Some((left_id, right_id)) = chosen else {
+            let failed = &pending[0];
+            let refs = referenced_streams(failed, active_streams);
+            if refs.is_empty() {
+                return Err(
+                    "select(...) condition must reference at least one dimensional binding"
+                        .to_string(),
+                );
+            }
+            if refs.len() == 1 {
+                return Err(
+                    "#[or_default(...)] select(...) only supports equality joins between distinct streams; move single-stream filters to a separate select(...)"
+                        .to_string(),
+                );
+            }
+            return Err(
+                "select(...) join key cannot reference multiple unjoined dimensions; join them in separate select(...) clauses first"
+                    .to_string(),
+            );
+        };
+
+        let mut left_keys = Vec::new();
+        let mut right_keys = Vec::new();
+        let mut next_pending = Vec::new();
+
+        for clause in pending {
+            let matched = if let Expr::Binary(bin) = strip_parens(&clause) {
+                if matches!(bin.op, BinOp::Eq(_)) {
+                    let l_refs = referenced_streams(&bin.left, active_streams);
+                    let r_refs = referenced_streams(&bin.right, active_streams);
+                    if l_refs.len() == 1 && r_refs.len() == 1 {
+                        if l_refs[0] == left_id && r_refs[0] == right_id {
+                            left_keys.push((*bin.left).clone());
+                            right_keys.push((*bin.right).clone());
+                            true
+                        } else if l_refs[0] == right_id && r_refs[0] == left_id {
+                            left_keys.push((*bin.right).clone());
+                            right_keys.push((*bin.left).clone());
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !matched {
+                next_pending.push(clause);
+            }
+        }
+
+        let left_idx = active_streams
+            .iter()
+            .position(|s| s.id == left_id)
+            .expect("left stream active");
+        let left_stream = active_streams.remove(left_idx);
+        let right_idx = active_streams
+            .iter()
+            .position(|s| s.id == right_id)
+            .expect("right stream active");
+        let right_stream = active_streams.remove(right_idx);
+
+        let left_idents: Vec<syn::Ident> =
+            left_stream.pat.idents().into_iter().cloned().collect();
+        let right_idents: Vec<syn::Ident> =
+            right_stream.pat.idents().into_iter().cloned().collect();
+
+        let left_all_default = left_idents.iter().all(|id| or_default.contains(id));
+        let right_all_default = right_idents.iter().all(|id| or_default.contains(id));
+
+        if !left_all_default {
+            for id in &left_idents {
+                if or_default.contains(id) && !used_defaults.contains(id) {
+                    partial_hints.push((id.clone(), left_idents.clone()));
+                }
+            }
+        }
+        if !right_all_default {
+            for id in &right_idents {
+                if or_default.contains(id) && !used_defaults.contains(id) {
+                    partial_hints.push((id.clone(), right_idents.clone()));
+                }
+            }
+        }
+
+        let kind = match (left_all_default, right_all_default) {
+            (false, false) => JoinKind::Inner,
+            (false, true) => JoinKind::Left,
+            (true, false) => JoinKind::Right,
+            (true, true) => JoinKind::Full,
+        };
+
+        // An inner join would silently drop rows from a stream that contains a
+        // variable the user asked to default. This happens when an earlier join
+        // in this same `select(...)` already defaulted that variable but its
+        // stream has since absorbed a non-defaulted variable. The equivalent
+        // split-`select(...)` form rejects this, so reject it here too rather
+        // than letting the later join quietly ignore `#[or_default(...)]`.
+        if kind == JoinKind::Inner {
+            let hit = left_idents
+                .iter()
+                .find(|id| or_default.contains(*id))
+                .map(|id| (id, &left_idents))
+                .or_else(|| {
+                    right_idents
+                        .iter()
+                        .find(|id| or_default.contains(*id))
+                        .map(|id| (id, &right_idents))
+                });
+            if let Some((id, vars)) = hit {
+                let names = vars
+                    .iter()
+                    .map(syn::Ident::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "#[or_default(...)] variable `{id}` is part of an already-joined stream ({names}) that is not defaulted in this join; list all variables in that stream to default it, or split the joins into separate select(...) statements"
+                ));
+            }
+        }
+
+        if left_all_default {
+            for id in left_idents {
+                if !used_defaults.contains(&id) {
+                    used_defaults.push(id);
+                }
+            }
+        }
+        if right_all_default {
+            for id in right_idents {
+                if !used_defaults.contains(&id) {
+                    used_defaults.push(id);
+                }
+            }
+        }
+
+        let out_id = StreamId(*next_stream_id);
+        *next_stream_id += 1;
+
+        ops.push(StreamOp::Join {
+            kind,
+            out_id,
+            left: left_stream.id,
+            left_pat: left_stream.pat.clone(),
+            left_keys,
+            right: right_stream.id,
+            right_pat: right_stream.pat.clone(),
+            right_keys,
+        });
+        active_streams.push(ActiveStream {
+            id: out_id,
+            pat: BindPat::Pair(Box::new(left_stream.pat), Box::new(right_stream.pat)),
+        });
+
+        pending = next_pending;
+    }
+
+    for id in or_default {
+        if !used_defaults.contains(id) {
+            if let Some((_, vars)) = partial_hints.iter().find(|(hint_id, _)| hint_id == id) {
+                let names = vars
+                    .iter()
+                    .map(syn::Ident::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "#[or_default(...)] variable `{id}` is part of an already-joined stream ({names}); list all variables in that stream to allow defaulting it"
+                ));
+            }
+            return Err(format!(
+                "#[or_default(...)] variable `{id}` is not part of any join in this select(...)"
+            ));
+        }
     }
 
     Ok(())
@@ -1202,4 +1586,196 @@ fn tokens_reference_ident(tokens: &proc_macro2::TokenStream, ident: &syn::Ident)
         }
         _ => false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn analyze_err(item: ItemFn) -> String {
+        match analyze(&item) {
+            Ok(_) => panic!("expected analyze error"),
+            Err(err) => err,
+        }
+    }
+
+    #[test]
+    fn rejects_bare_and_empty_or_default() {
+        let bare = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<(u32, u32)>, ys: Vec<(u32, u32)>) {
+                let a = from_seq(ctx, xs);
+                let b = from_seq(ctx, ys);
+                #[or_default]
+                select(a.0 == b.0);
+                let _ = (a, b);
+            }
+        });
+        assert!(bare.contains("requires one or more variable names"), "{bare}");
+
+        let empty = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<(u32, u32)>, ys: Vec<(u32, u32)>) {
+                let a = from_seq(ctx, xs);
+                let b = from_seq(ctx, ys);
+                #[or_default()]
+                select(a.0 == b.0);
+                let _ = (a, b);
+            }
+        });
+        assert!(empty.contains("requires at least one variable name"), "{empty}");
+    }
+
+    #[test]
+    fn rejects_duplicate_attr_and_duplicate_ident() {
+        let dup_attr = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<(u32, u32)>, ys: Vec<(u32, u32)>) {
+                let a = from_seq(ctx, xs);
+                let b = from_seq(ctx, ys);
+                #[or_default(a)]
+                #[or_default(b)]
+                select(a.0 == b.0);
+                let _ = (a, b);
+            }
+        });
+        assert!(dup_attr.contains("duplicate #[or_default(...)]"), "{dup_attr}");
+
+        let dup_ident = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<(u32, u32)>, ys: Vec<(u32, u32)>) {
+                let a = from_seq(ctx, xs);
+                let b = from_seq(ctx, ys);
+                #[or_default(a, a)]
+                select(a.0 == b.0);
+                let _ = (a, b);
+            }
+        });
+        assert!(dup_ident.contains("duplicate variable `a`"), "{dup_ident}");
+    }
+
+    #[test]
+    fn rejects_unknown_and_unused_or_default_idents() {
+        let unknown = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<(u32, u32)>, ys: Vec<(u32, u32)>) {
+                let a = from_seq(ctx, xs);
+                let b = from_seq(ctx, ys);
+                #[or_default(missing)]
+                select(a.0 == b.0);
+                let _ = (a, b);
+            }
+        });
+        assert!(unknown.contains("not an active dimensional binding"), "{unknown}");
+
+        let unused = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<(u32, u32)>, ys: Vec<(u32, u32)>, zs: Vec<(u32, u32)>) {
+                let a = from_seq(ctx, xs);
+                let b = from_seq(ctx, ys);
+                let c = from_seq(ctx, zs);
+                #[or_default(c)]
+                select(a.0 == b.0);
+                let _ = (a, b, c);
+            }
+        });
+        assert!(unused.contains("not part of any join"), "{unused}");
+    }
+
+    #[test]
+    fn rejects_partial_joined_stream_defaulting() {
+        let err = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<(u32, u32)>, ys: Vec<(u32, u32)>, zs: Vec<(u32, u32)>) {
+                let a = from_seq(ctx, xs);
+                let b = from_seq(ctx, ys);
+                let c = from_seq(ctx, zs);
+                select(a.0 == b.0);
+                #[or_default(b)]
+                select(b.1 == c.0);
+                let _ = (a, b, c);
+            }
+        });
+        assert!(err.contains("already-joined stream"), "{err}");
+        assert!(err.contains("a, b"), "{err}");
+    }
+
+    #[test]
+    fn rejects_defaulted_variable_in_later_inner_join() {
+        let err = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<(u32, u32)>, ys: Vec<(u32, u32)>, zs: Vec<(u32, u32)>) {
+                let a = from_seq(ctx, xs);
+                let b = from_seq(ctx, ys);
+                let c = from_seq(ctx, zs);
+                #[or_default(a)]
+                select(a.0 == b.0 && a.1 == c.0);
+                let _ = (a, b, c);
+            }
+        });
+        assert!(err.contains("already-joined stream"), "{err}");
+        assert!(err.contains("a, b"), "{err}");
+        assert!(err.contains("split the joins"), "{err}");
+    }
+
+    #[test]
+    fn rejects_filters_in_or_default_select() {
+        let single_gt = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) {
+                let v = from_seq(ctx, xs);
+                #[or_default(v)]
+                select(v > 2);
+                let _ = v;
+            }
+        });
+        assert!(single_gt.contains("only supports equality join clauses"), "{single_gt}");
+
+        let single_eq = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) {
+                let v = from_seq(ctx, xs);
+                #[or_default(v)]
+                select(v == 2);
+                let _ = v;
+            }
+        });
+        assert!(single_eq.contains("only supports equality joins between distinct streams"), "{single_eq}");
+
+        let mixed = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<(u32, u32)>, ys: Vec<(u32, u32)>) {
+                let user = from_seq(ctx, xs);
+                let order = from_seq(ctx, ys);
+                #[or_default(order)]
+                select(user.0 == order.0 && order.1 >= 150);
+                let _ = (user, order);
+            }
+        });
+        assert!(mixed.contains("only supports equality join clauses"), "{mixed}");
+    }
+
+    #[test]
+    fn rejects_or_default_on_non_select_statements() {
+        let on_let = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) {
+                #[or_default(xs)]
+                let v = from_seq(ctx, xs);
+                let _ = v;
+            }
+        });
+        assert!(on_let.contains("can only be applied to select(...)"), "{on_let}");
+
+        let on_if = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) {
+                let v = from_seq(ctx, xs);
+                #[scoped]
+                let mut total: i32;
+                #[or_default(v)]
+                if v > 0 {
+                    total += v;
+                }
+                total
+            }
+        });
+        assert!(on_if.contains("can only be applied to select(...)"), "{on_if}");
+
+        let on_effect = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) {
+                let v = from_seq(ctx, xs);
+                #[or_default(v)]
+                println!("{v}");
+            }
+        });
+        assert!(on_effect.contains("can only be applied to select(...)"), "{on_effect}");
+    }
 }

@@ -22,3 +22,8 @@ tasks:
       EXAMPLE: '{{.CLI_ARGS | default .EXAMPLE | default "wordcount"}}'
     cmds:
       - cargo run -p mvar --example {{.EXAMPLE}}
+
+  lint:
+    desc: Run clippy linter
+    cmds:
+      - cargo clippy --all-targets --all-features

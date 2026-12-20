@@ -4,7 +4,7 @@
 //! cargo run --example collect
 //! ```
 
-use mvar::{from_seq, mvar_entry, select, MvarCtx, Recipe};
+use mvar::{from_seq, mvar_entry, MvarCtx, Recipe};
 
 fn main() -> anyhow::Result<()> {
     let ctx = MvarCtx::new();
