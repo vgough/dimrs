@@ -61,14 +61,6 @@ impl BindPat {
     }
 }
 
-/// Records a function-scoped `#[scoped(basis, ...)]` binding so expansion can
-/// keep the retained type-check body borrow-checker-clean when parameters
-/// (e.g. `numbers: Vec<i32>`) were moved into an earlier generator.
-pub struct OuterScopeCheck {
-    pub binding_name: Ident,
-    pub basis: Vec<Ident>,
-}
-
 /// Analyzed mvar program.
 pub struct MvarProgram {
     pub ctx_name: Ident,
@@ -76,7 +68,6 @@ pub struct MvarProgram {
     pub final_stream: StreamId,
     pub final_pat: BindPat,
     pub keyed: Option<KeyedReduction>,
-    pub outer_scopes: Vec<OuterScopeCheck>,
     pub has_or_default: bool,
     pub kind: ProgramKind,
 }
@@ -140,27 +131,27 @@ pub enum StreamOp {
 
 /// Supported program shapes.
 pub enum ProgramKind {
-    /// Reduce a dimension (or keyed partial reduction) into a function-scoped
+    /// Reduce a dimension (or keyed partial reduction) into a global `#[reduce]`
     /// binding via `+=` (with an optional `if` filter).
     Sum {
-        target: ScopedBinding,
+        target: ReduceBinding,
         filter: Option<Expr>,
         sum_expr: Expr,
         return_ident: Ident,
     },
-    /// Collect a dimension (or keyed partial reduction) into a function-scoped
+    /// Collect a dimension (or keyed partial reduction) into a global `#[reduce]`
     /// `Vec` binding via `.push(...)` (with an optional `if` filter).
     Collect {
-        target: ScopedBinding,
+        target: ReduceBinding,
         filter: Option<Expr>,
         push_expr: Expr,
         return_ident: Ident,
     },
-    /// Conditional reduction into one or more function-scoped bindings.
+    /// Conditional reduction into one or more global `#[reduce]` bindings.
     ConditionalReduce {
-        targets: Vec<ScopedBinding>,
+        targets: Vec<ReduceBinding>,
         cond: Expr,
-        assignments: Vec<ScopedAssign>,
+        assignments: Vec<ReduceAssign>,
         return_idents: Vec<Ident>,
     },
     /// Run side-effect statements once per dimensional value, then return a
@@ -171,7 +162,7 @@ pub enum ProgramKind {
     },
 }
 
-/// Keyed partial reduction declared with `#[scoped(basis)]` and accumulated via `+=`.
+/// Keyed partial reduction declared with `#[group_by(basis)]` and accumulated via `+=`.
 pub struct KeyedReduction {
     pub name: Ident,
     pub basis: Ident,
@@ -181,8 +172,8 @@ pub struct KeyedReduction {
     pub add_expr: Expr,
 }
 
-/// Assignment to a function-scoped binding inside a conditional reduction (`target = value;`).
-pub struct ScopedAssign {
+/// Assignment to a `#[reduce]` binding inside a conditional reduction (`target = value;`).
+pub struct ReduceAssign {
     pub target: Ident,
     pub value: Expr,
 }
@@ -200,8 +191,8 @@ pub struct Dimension {
     pub args: Punctuated<Expr, Comma>,
 }
 
-/// A function-scoped reduction binding declared with `#[scoped(basis, ...)]`.
-pub struct ScopedBinding {
+/// A global reduction binding declared with `#[reduce]`.
+pub struct ReduceBinding {
     pub name: Ident,
     pub ty: Option<Type>,
     pub init: Option<Expr>,

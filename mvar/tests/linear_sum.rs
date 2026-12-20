@@ -3,7 +3,7 @@ use mvar::{from_seq, mvar_entry, range, MvarCtx, Recipe};
 #[mvar_entry]
 fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
-    #[scoped(min, max)]
+    #[reduce]
     let mut total: i64;
     if i > 0 {
         total += i;
@@ -16,7 +16,7 @@ fn sum_chained(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
     let j = from_seq(ctx, [i, i * 10]);
     let j = j + 1;
-    #[scoped(min, max)]
+    #[reduce]
     let mut total: i64;
     if j > 0 {
         total += j;
@@ -27,7 +27,7 @@ fn sum_chained(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
 #[mvar_entry]
 fn sum_ctx_only(ctx: &MvarCtx) -> Recipe<i64> {
     let i = range(ctx, 1, 6);
-    #[scoped(ctx)]
+    #[reduce]
     let mut total: i64;
     total += i;
     total
@@ -61,7 +61,7 @@ fn sum_chained_and_mapped_dimensions() {
 }
 
 #[test]
-fn sum_scoped_to_ctx_only() {
+fn sum_ctx_only_fn() {
     let ctx = MvarCtx::new();
     assert_eq!(sum_ctx_only(&ctx).unwrap(), 15);
 }

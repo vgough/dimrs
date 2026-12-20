@@ -14,7 +14,7 @@ fn main() -> anyhow::Result<()> {
 #[mvar_entry]
 fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
-    #[scoped]
+    #[reduce]
     let mut total: i64;
     total += i;
     total

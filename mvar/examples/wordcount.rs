@@ -29,19 +29,19 @@ fn top_word(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
     // to_lower is a pure function, the input and output have the same dimension.
     let word = to_lower(word);
 
-    // Reduce to get a count per word. Count is scoped to unique word,
-    // which creates a partial reduction.
-    #[scoped(word)]
+    // Reduce to get a count per word. Grouping by unique word
+    // creates a partial reduction.
+    #[group_by(word)]
     let mut count: i32;
     if !word.is_empty() {
         count += 1;
     }
 
-    // Reduce again, scoped to the whole function call (the input filename),
+    // Reduce again globally across the whole function call
     // to get the most frequent word.
-    #[scoped]
+    #[reduce]
     let mut best: String;
-    #[scoped]
+    #[reduce]
     let mut best_count: i32;
     if count > best_count {
         best = word;

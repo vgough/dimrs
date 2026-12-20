@@ -9,9 +9,9 @@ The `mvar` model treats programs as operating over *dimensional variables* — v
 - `#[mvar_entry]`: Primary entry point for top-level pipelines. Takes `&MvarCtx` as its first parameter, accepts and returns non-dimensional values (no `PCollection<_>`), constructs an Ironbeam v5 pipeline lazily, and returns a `Recipe<T>` (or `Recipe<T, E>`).
 - `#[mvar]`: Rewrites a function into an eager pipeline wrapper accessed via `bind!(fn_name)`, while retaining the rewritten sequential body for type-checking.
 - `#[mvar_generator]`: Marks a function returning `PCollection<T>` as a dimensional constructor usable inside `#[mvar_entry]` / `#[mvar]` bodies.
-- `#[scoped]` / `#[scoped(...)]`: Declares reduction accumulators inside a pipeline body — either keyed to an active dimensional variable (`#[scoped(word)]`) or scoped to the whole function (`#[scoped]` or `#[scoped(param1, param2)]`).
+- `#[reduce]` and `#[group_by(dim)]`: Declare reduction accumulators inside a pipeline body — either global across the whole call (`#[reduce]`) or keyed to an active dimensional variable (`#[group_by(word)]`).
 
-Because proc macros operate purely syntactically and **cannot infer types of local variables**, dimensional identification relies on call-site conventions rather than type resolution. A rewritten copy of the original sequential function body is retained (with `#[scoped]` attributes stripped, scope bases borrow-checked, and missing initializers filled in with `Default::default()`) so the Rust compiler performs full type checking after macro expansion.
+Because proc macros operate purely syntactically and **cannot infer types of local variables**, dimensional identification relies on call-site conventions rather than type resolution. A rewritten copy of the original sequential function body is retained (with `#[reduce]`, `#[group_by]`, and `#[or_default]` attributes stripped, `#[group_by]` keys and `Default` bounds checked, and missing initializers filled in with `Default::default()`) so the Rust compiler performs full type checking after macro expansion.
 
 ***
 
@@ -27,7 +27,7 @@ use mvar::{mvar_entry, range, MvarCtx, Recipe};
 #[mvar_entry]
 fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
-    #[scoped]
+    #[reduce]
     let mut total: i64;
     total += i;
     total
@@ -57,16 +57,16 @@ fn join(ctx: &MvarCtx, users: Vec<(String, String)>, orders: Vec<(String, u32)>)
     select(user.0 == order.0); // inner join of two independent dimensions
     println!("{user:?} {order:?}");
 
-    #[scoped]
+    #[reduce]
     let mut count: u64;
     count += 1;
     count
 }
 ```
 
-### Multi-Stage Dimensions and Scoped Reductions (Word Count)
+### Multi-Stage Dimensions and Reductions (Word Count)
 
-Dependent generators expand each element into a new stream (lines → words), keyed `#[scoped(word)]` performs a partial reduction per word, and function-scoped `#[scoped]` reduces across the whole call:
+Dependent generators expand each element into a new stream (lines → words), `#[group_by(word)]` performs a partial reduction per word, and `#[reduce]` reduces across the whole call:
 
 ```rust
 use mvar::{from_seq, mvar_entry, read_lines, MvarCtx, Recipe};
@@ -77,15 +77,15 @@ fn top_word(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
     let word = from_seq(ctx, line.split(' ').map(str::to_string));
     let word = to_lower(word);
 
-    #[scoped(word)]
+    #[group_by(word)]
     let mut count: i32;
     if !word.is_empty() {
         count += 1;
     }
 
-    #[scoped]
+    #[reduce]
     let mut best: String;
-    #[scoped]
+    #[reduce]
     let mut best_count: i32;
     if count > best_count {
         best = word;
@@ -132,9 +132,9 @@ In `mvar`, each dimensional variable belongs to an active stream backed by an Ir
   - Conjunctions (`&&`) are split into clauses and processed iteratively, supporting N-way chained joins in a single `select(...)` or across multiple `select(...)` calls.
   - Unjoined independent dimensions do **not** form an implicit Cartesian product — analysis rejects reducing, deriving from, inspecting, or chaining across multiple unjoined streams until they are joined via `select(lhs == rhs)`.
 - **Side-effects**: Statements referencing an active stream become pass-through `inspect` stages when followed by further pipeline stages or reductions, or terminal `foreach` stages when no reduction is declared.
-- **Explicit reductions (`#[scoped]`)**: All reductions use `#[scoped]` / `#[scoped(...)]`:
-  - **Keyed reduction**: `#[scoped(dim)]` groups and sums by a single active dimensional variable (`+=`, with an optional `if` guard).
-  - **Function-scoped reduction**: Bare `#[scoped]` is shorthand for scoping to every non-`ctx` function parameter; you can also list them explicitly (`#[scoped(min, max)]`).
+- **Explicit reductions (`#[reduce]` and `#[group_by]`)**:
+  - **Keyed reduction**: `#[group_by(dim)]` groups and sums by a single active dimensional variable (`+=`, with an optional `if` guard).
+  - **Global reduction**: `#[reduce]` reduces across the whole function call (takes no arguments).
   - **Initializers**: Explicit initializers (e.g., `let mut total: i64 = 100;` or `let mut best: i32 = i32::MIN;`) are supported; omitting the initializer defaults to `Default::default()`.
   - **Supported reduction shapes**: Global sum (`+=`), collection (`Vec::push` / `.push(...)`), and conditional reduction (`if <cond> { target = value; ... }`), each with optional keyed pre-aggregation.
 
@@ -148,10 +148,10 @@ The workspace compiles against Ironbeam v5 (`v5.0.0`) via runtime helpers in `mv
 | Single-stream `select(...)` / `if` guard | `filter_named` |
 | Dependent generator (`ctx` first arg referencing stream) | `flat_map_named` |
 | Equi-join `select(lhs == rhs)` (with optional `#[or_default(...)]`) | `map_named` (key) + `join_{inner,left,right,full}_named` + `map_named` (flatten) |
-| Keyed `#[scoped(dim)]` | `sum_per_key_named` (plus `map_named` for explicit initializer) |
-| Function-scoped `#[scoped]` sum | `sum_globally_named` |
-| Function-scoped `#[scoped]` conditional fold | `combine_globally_lifted_named` |
-| Function-scoped `#[scoped]` `.push(...)` collect | `map_named` + collect into accumulator |
+| Keyed `#[group_by(dim)]` | `sum_per_key_named` (plus `map_named` for explicit initializer) |
+| Global `#[reduce]` sum | `sum_globally_named` |
+| Global `#[reduce]` conditional fold | `combine_globally_lifted_named` |
+| Global `#[reduce]` `.push(...)` collect | `map_named` + collect into accumulator |
 | Plan / execute (`Recipe` & `DirectRunner`) | `DirectRunner::{explain, validate, run_collect}` |
 
 ***
@@ -161,15 +161,15 @@ The workspace compiles against Ironbeam v5 (`v5.0.0`) via runtime helpers in `mv
 The analysis pass (`mvar-macros/src/analyze`) is purely syntactic and reads the annotated function's parameter names (recording the first `&MvarCtx` parameter name, e.g. `ctx`):
 
 1. **Generator call**: Any `let` binding whose RHS is a plain-path function call with `ctx` as its first argument is treated as a dimensional constructor — regardless of which crate defines it.
-2. **Derived binding**: A `let` binding whose RHS references a single active stream (without `ctx` as first arg) is treated as a `Map` on that stream. Plain non-dimensional `let` bindings that do not reference an active stream or carry `#[scoped]` are currently rejected.
-3. **Scoped reduction**: A `let` binding annotated with `#[scoped]` or `#[scoped(...)]` is classified as a keyed reduction (if its basis is an active dimensional variable) or an outer function-scoped reduction (if bare or referencing function parameters).
+2. **Derived binding**: A `let` binding whose RHS references a single active stream (without `ctx` as first arg) is treated as a `Map` on that stream. Plain non-dimensional `let` bindings that do not reference an active stream or carry `#[reduce]` / `#[group_by(...)]` are currently rejected.
+3. **Reductions**: A `let` binding annotated with `#[group_by(dim)]` is classified as a keyed partial reduction over an active dimensional variable, while `#[reduce]` declares a global reduction across the whole call.
 
 ```rust
 let line = read_lines(ctx, filename);                        // root generator (new stream)
 let word = from_seq(ctx, line.split(' ').map(str::to_string)); // dependent generator (flat_map)
 let word = to_lower(word);                                   // derived binding (map)
 
-#[scoped(word)]
+#[group_by(word)]
 let mut count: i32;                                          // keyed reduction (sum_per_key)
 ```
 
@@ -196,7 +196,7 @@ Synthesis (`mvar-macros/src/synthesize/ironbeam.rs`) emits calls to `mvar::__pri
 4. **Wrap execution**:
    - `#[mvar_entry]` attaches a terminal `.output(...)` node and returns a **lazy** `Recipe<T, E>`. Methods such as `.explain()`, `.explain_with(&JobConfig)`, `.plan()`, `.plan_with(&JobConfig)`, `.graph()`, and `.validate()` inspect the Ironbeam graph without executing it or opening streaming sources. Accessing the value (`.run()`, `.unwrap()`, `.as_ref()`, etc.) runs the pipeline through `DirectRunner::run_collect` using the configured `ExecutionMode` (`Sequential` or `Parallel`) and caches the result.
    - `#[mvar]` executes eagerly via `MvarCtx::collect` (`collect_seq` or `collect_par`) when invoked through `bind!`.
-5. **Retain type-check body**: Both macros keep a rewritten copy of the original function body (marked `#[allow(dead_code)]`) so standard Rust type checking validates user expressions, field accesses, and `#[scoped]` basis borrows.
+5. **Retain type-check body**: Both macros keep a rewritten copy of the original function body (marked `#[allow(dead_code, clippy::vec_init_then_push)]`) so standard Rust type checking validates user expressions, field accesses, `#[group_by(...)]` keys, and `#[or_default(...)]` `Default` bounds.
 
 ***
 

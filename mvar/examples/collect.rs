@@ -19,7 +19,7 @@ fn main() -> anyhow::Result<()> {
 fn double_large(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
     let value = from_seq(ctx, numbers);
     let value = value * 2;
-    #[scoped]
+    #[reduce]
     let mut result: Vec<i32>;
     if value > 4 {
         result.push(value);

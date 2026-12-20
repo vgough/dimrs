@@ -86,7 +86,7 @@ fn inner_join(
     let order = from_seq(ctx, orders);
     select(user.0 == order.0);
 
-    #[scoped]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, order.1));
     out
@@ -103,7 +103,7 @@ fn left_join(
     #[or_default(order)]
     select(user.0 == order.0);
 
-    #[scoped]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, order.1));
     out
@@ -120,7 +120,7 @@ fn right_join(
     #[or_default(user)]
     select(user.0 == order.0);
 
-    #[scoped]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, order.1));
     out
@@ -137,7 +137,7 @@ fn full_join(
     #[or_default(user, order)]
     select(user.0 == order.0);
 
-    #[scoped]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, order.1));
     out

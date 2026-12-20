@@ -4,7 +4,7 @@ use mvar::{bind, from_seq, mvar, mvar_entry, MvarCtx, Recipe};
 fn double_large(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
     let value = from_seq(ctx, numbers);
     let value = value * 2;
-    #[scoped]
+    #[reduce]
     let mut result: Vec<i32>;
     if value > 4 {
         result.push(value);
@@ -15,7 +15,7 @@ fn double_large(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
 #[mvar_entry]
 fn double_all(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
     let value = from_seq(ctx, numbers);
-    #[scoped]
+    #[reduce]
     let mut result: Vec<i32>;
     result.push(value * 2);
     result
@@ -25,7 +25,7 @@ fn double_all(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
 fn bound_double_large(ctx: &MvarCtx, numbers: Vec<i32>) -> Vec<i32> {
     let value = from_seq(ctx, numbers);
     let value = value * 2;
-    #[scoped]
+    #[reduce]
     let mut result: Vec<i32>;
     if value > 4 {
         result.push(value);
@@ -36,11 +36,11 @@ fn bound_double_large(ctx: &MvarCtx, numbers: Vec<i32>) -> Vec<i32> {
 #[mvar_entry]
 fn frequent_words(ctx: &MvarCtx, words: Vec<String>) -> Recipe<Vec<(String, i32)>> {
     let word = from_seq(ctx, words);
-    #[scoped(word)]
+    #[group_by(word)]
     let mut count: i32;
     count += 1;
 
-    #[scoped]
+    #[reduce]
     let mut result: Vec<(String, i32)>;
     if count > 1 {
         result.push((word, count));
@@ -77,7 +77,7 @@ fn collect_with_mvar_bind() {
 }
 
 #[test]
-fn collect_with_scoped_reduction() {
+fn collect_with_grouped_reduction() {
     let ctx = MvarCtx::new();
     let mut result = frequent_words(
         &ctx,

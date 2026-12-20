@@ -1,8 +1,8 @@
 mod program;
 
 pub use program::{
-    BindPat, Dimension, JoinKind, KeyedReduction, MvarProgram, OuterScopeCheck, ProgramKind,
-    ScopedAssign, ScopedBinding, StreamId, StreamOp,
+    BindPat, Dimension, JoinKind, KeyedReduction, MvarProgram, ProgramKind, ReduceAssign,
+    ReduceBinding, StreamId, StreamOp,
 };
 
 use syn::{BinOp, Block, Expr, ItemFn, Pat, Stmt};
@@ -15,12 +15,12 @@ struct ActiveStream {
 
 /// Analyzes an `#[mvar]` / `#[mvar_entry]` function body into a supported-program IR.
 pub fn analyze(input: &ItemFn) -> Result<MvarProgram, String> {
-    let (ctx_name, fn_params) = extract_fn_params(&input.sig)?;
-    analyze_block(&ctx_name, &fn_params, &input.block)
+    let ctx_name = extract_ctx_name(&input.sig)?;
+    analyze_block(&ctx_name, &input.block)
 }
 
-fn extract_fn_params(sig: &syn::Signature) -> Result<(syn::Ident, Vec<syn::Ident>), String> {
-    let mut params = Vec::with_capacity(sig.inputs.len());
+fn extract_ctx_name(sig: &syn::Signature) -> Result<syn::Ident, String> {
+    let mut ctx_name: Option<syn::Ident> = None;
     for (idx, arg) in sig.inputs.iter().enumerate() {
         match arg {
             syn::FnArg::Receiver(_) => {
@@ -31,30 +31,21 @@ fn extract_fn_params(sig: &syn::Signature) -> Result<(syn::Ident, Vec<syn::Ident
                 }
                 .to_string());
             }
-            syn::FnArg::Typed(pat_type) => match &*pat_type.pat {
-                Pat::Ident(pat) => params.push(pat.ident.clone()),
-                // Non-identifier patterns cannot be scope bases; only ctx must be an ident.
-                _ if idx == 0 => {
+            syn::FnArg::Typed(pat_type) if idx == 0 => match &*pat_type.pat {
+                Pat::Ident(pat) => ctx_name = Some(pat.ident.clone()),
+                _ => {
                     return Err(
                         "mvar function ctx parameter must be a simple identifier".to_string()
                     );
                 }
-                _ => {}
             },
+            syn::FnArg::Typed(_) => {}
         }
     }
-    let ctx_name = params
-        .first()
-        .cloned()
-        .ok_or_else(|| "mvar function must have at least one parameter".to_string())?;
-    Ok((ctx_name, params))
+    ctx_name.ok_or_else(|| "mvar function must have at least one parameter".to_string())
 }
 
-fn analyze_block(
-    ctx_name: &syn::Ident,
-    fn_params: &[syn::Ident],
-    block: &Block,
-) -> Result<MvarProgram, String> {
+fn analyze_block(ctx_name: &syn::Ident, block: &Block) -> Result<MvarProgram, String> {
     let (body_stmts, return_expr) = split_tail_return(&block.stmts)?;
 
     let mut next_stream_id: usize = 0;
@@ -63,8 +54,7 @@ fn analyze_block(
     let mut keyed_decl: Option<(syn::Ident, syn::Ident, Option<syn::Type>, Option<Expr>)> = None;
     let mut keyed_filter: Option<Expr> = None;
     let mut keyed_add_expr: Option<Expr> = None;
-    let mut outer_bindings: Vec<ScopedBinding> = Vec::new();
-    let mut outer_scopes: Vec<OuterScopeCheck> = Vec::new();
+    let mut outer_bindings: Vec<ReduceBinding> = Vec::new();
     let mut outer_if: Option<syn::ExprIf> = None;
     let mut sum_expr: Option<Expr> = None;
     let mut push_expr: Option<Expr> = None;
@@ -97,49 +87,61 @@ fn analyze_block(
                     }
                 };
 
-                let scoped_attrs: Vec<&syn::Attribute> = local
+                let reduce_attrs: Vec<&syn::Attribute> = local
                     .attrs
                     .iter()
-                    .filter(|attr| attr.path().is_ident("scoped"))
+                    .filter(|attr| attr.path().is_ident("reduce"))
                     .collect();
-                if scoped_attrs.len() > 1 {
+                let group_by_attrs: Vec<&syn::Attribute> = local
+                    .attrs
+                    .iter()
+                    .filter(|attr| attr.path().is_ident("group_by"))
+                    .collect();
+                if !reduce_attrs.is_empty() && !group_by_attrs.is_empty() {
+                    return Err(
+                        "cannot combine #[reduce] and #[group_by(...)] on the same binding"
+                            .to_string(),
+                    );
+                }
+                if reduce_attrs.len() > 1 {
+                    return Err(format!("duplicate #[reduce] attribute on `{}`", pat.ident));
+                }
+                if group_by_attrs.len() > 1 {
                     return Err(format!(
-                        "duplicate #[scoped(...)] attribute on `{}`",
+                        "duplicate #[group_by(...)] attribute on `{}`",
                         pat.ident
                     ));
                 }
 
-                if let Some(scoped_attr) = scoped_attrs.first() {
+                if let Some(reduce_attr) = reduce_attrs.first() {
+                    if !matches!(reduce_attr.meta, syn::Meta::Path(_)) {
+                        return Err(
+                            "#[reduce] does not take arguments; use #[group_by(<dim>)] for a keyed reduction"
+                                .to_string(),
+                        );
+                    }
                     if active_streams.is_empty() {
                         return Err(
-                            "#[scoped(...)] binding must appear after a dimensional binding"
-                                .to_string(),
+                            "#[reduce] binding must appear after a dimensional binding".to_string()
                         );
                     }
                     if active_streams.len() > 1 {
                         return Err(
-                            "independent dimensional bindings must be joined via select(lhs == rhs) before #[scoped(...)]"
+                            "independent dimensional bindings must be joined via select(lhs == rhs) before #[reduce]"
                                 .to_string(),
                         );
                     }
-                    // Bare `#[scoped]` scopes the binding to the whole function: its
-                    // basis is every non-ctx parameter.
-                    let (basis_idents, function_scoped) = match parse_scoped_attr(scoped_attr)? {
-                        Some(idents) => (idents, false),
-                        None => (
-                            fn_params
-                                .iter()
-                                .filter(|id| *id != ctx_name)
-                                .cloned()
-                                .collect::<Vec<_>>(),
-                            true,
-                        ),
-                    };
+                    if outer_if.is_some() || sum_expr.is_some() || push_expr.is_some() {
+                        return Err(
+                            "#[reduce] bindings must appear before reduction accumulation"
+                                .to_string(),
+                        );
+                    }
                     let init_expr = match &local.init {
                         Some(init) => {
                             if init.diverge.is_some() {
                                 return Err(format!(
-                                    "#[scoped(...)] binding `{}` cannot use `let ... else`",
+                                    "#[reduce] binding `{}` cannot use `let ... else`",
                                     pat.ident
                                 ));
                             }
@@ -147,78 +149,62 @@ fn analyze_block(
                         }
                         None => None,
                     };
-                    let active_pat = &active_streams[0].pat;
+                    flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
+                    outer_bindings.push(ReduceBinding {
+                        name: pat.ident.clone(),
+                        ty: pat_ty,
+                        init: init_expr,
+                    });
+                    continue;
+                }
 
-                    if let Some(id) = basis_idents.iter().find(|id| {
-                        !function_scoped && active_pat.contains(id) && fn_params.contains(id)
-                    }) {
+                if let Some(group_by_attr) = group_by_attrs.first() {
+                    if active_streams.is_empty() {
+                        return Err(
+                            "#[group_by(...)] binding must appear after a dimensional binding"
+                                .to_string(),
+                        );
+                    }
+                    if active_streams.len() > 1 {
+                        return Err(
+                            "independent dimensional bindings must be joined via select(lhs == rhs) before #[group_by(...)]"
+                                .to_string(),
+                        );
+                    }
+                    let basis = parse_group_by_attr(group_by_attr)?;
+                    if !active_streams[0].pat.contains(&basis) {
                         return Err(format!(
-                            "#[scoped(...)] basis `{id}` is ambiguous: it is both a dimensional binding and a function parameter; rename the dimensional binding"
+                            "#[group_by(...)] key `{basis}` must be an active dimensional binding; use #[reduce] for a global reduction"
                         ));
                     }
-
-                    if !function_scoped && basis_idents.iter().any(|id| active_pat.contains(id)) {
-                        if basis_idents.len() == 1 && active_pat.contains(&basis_idents[0]) {
-                            if !outer_bindings.is_empty() {
-                                return Err(
-                                    "dimensional #[scoped(...)] binding must appear before outer #[scoped(...)] reduction"
-                                        .to_string(),
-                                );
-                            }
-                            if keyed_decl.is_some() {
-                                return Err(
-                                    "only one dimensional #[scoped(...)] binding is supported"
-                                        .to_string(),
-                                );
-                            }
-                            flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
-                            keyed_decl =
-                                Some((pat.ident.clone(), basis_idents[0].clone(), pat_ty, init_expr));
-                        } else {
-                            return Err(
-                                "dimensional #[scoped(...)] currently supports a single dimensional variable as basis"
-                                    .to_string(),
-                            );
-                        }
-                    } else {
-                        for id in &basis_idents {
-                            if !fn_params.contains(id) {
+                    if !outer_bindings.is_empty() {
+                        return Err(
+                            "#[group_by(...)] binding must appear before #[reduce]".to_string()
+                        );
+                    }
+                    if keyed_decl.is_some() {
+                        return Err("only one #[group_by(...)] binding is supported".to_string());
+                    }
+                    let init_expr = match &local.init {
+                        Some(init) => {
+                            if init.diverge.is_some() {
                                 return Err(format!(
-                                    "#[scoped(...)] basis `{id}` must be an active dimensional binding or a function parameter"
+                                    "#[group_by(...)] binding `{}` cannot use `let ... else`",
+                                    pat.ident
                                 ));
                             }
+                            Some((*init.expr).clone())
                         }
-                        if outer_if.is_some() || sum_expr.is_some() || push_expr.is_some() {
-                            return Err(
-                                "#[scoped(...)] bindings must appear before reduction accumulation"
-                                    .to_string(),
-                            );
-                        }
-                        if !outer_scopes.is_empty()
-                            && !same_basis(&outer_scopes[0].basis, &basis_idents, ctx_name)
-                        {
-                            return Err(
-                                "multiple outer #[scoped(...)] bindings in the same reduction must share the same scope basis"
-                                    .to_string(),
-                            );
-                        }
-                        flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
-                        outer_bindings.push(ScopedBinding {
-                            name: pat.ident.clone(),
-                            ty: pat_ty,
-                            init: init_expr,
-                        });
-                        outer_scopes.push(OuterScopeCheck {
-                            binding_name: pat.ident.clone(),
-                            basis: basis_idents,
-                        });
-                    }
+                        None => None,
+                    };
+                    flush_effects_as_inspect(&mut effects, &active_streams, &mut ops)?;
+                    keyed_decl = Some((pat.ident.clone(), basis, pat_ty, init_expr));
                     continue;
                 }
 
                 let Some(init) = &local.init else {
                     return Err(format!(
-                        "mvar let binding `{}` must have an initializer (or use #[scoped(...)])",
+                        "mvar let binding `{}` must have an initializer (or use #[reduce] / #[group_by(...)])",
                         pat.ident
                     ));
                 };
@@ -272,16 +258,6 @@ fn analyze_block(
                             );
                         }
                     }
-                } else if callee_is(&init.expr, "singleton") {
-                    return Err(format!(
-                        "`singleton(...)` was removed; bind `{}` with `#[scoped(params...)]` instead",
-                        pat.ident
-                    ));
-                } else if callee_is(&init.expr, "scoped") {
-                    return Err(format!(
-                        "`scoped(...)` was replaced by the `#[scoped(...)]` attribute; write `#[scoped(basis)] let mut {}: T;` (or with `= init`) instead",
-                        pat.ident
-                    ));
                 } else if !active_streams.is_empty()
                     && keyed_decl.is_none()
                     && outer_bindings.is_empty()
@@ -307,7 +283,7 @@ fn analyze_block(
                         }
                         [] => {
                             return Err(format!(
-                                "unsupported let binding `{}`: expected a generator(ctx, ...), derived dimensional expression, or #[scoped(...)]",
+                                "unsupported let binding `{}`: expected a generator(ctx, ...), derived dimensional expression, #[reduce], or #[group_by(...)]",
                                 pat.ident
                             ));
                         }
@@ -320,7 +296,7 @@ fn analyze_block(
                     }
                 } else {
                     return Err(format!(
-                        "unsupported let binding `{}`: expected a generator(ctx, ...) or #[scoped(...)]",
+                        "unsupported let binding `{}`: expected a generator(ctx, ...), #[reduce], or #[group_by(...)]",
                         pat.ident
                     ));
                 }
@@ -336,6 +312,16 @@ fn analyze_block(
                             .to_string(),
                     );
                 }
+                if if_expr
+                    .attrs
+                    .iter()
+                    .any(|attr| attr.path().is_ident("reduce") || attr.path().is_ident("group_by"))
+                {
+                    return Err(
+                        "#[reduce] and #[group_by(...)] can only be applied to let bindings"
+                            .to_string(),
+                    );
+                }
                 if !effects.is_empty() {
                     return Err(
                         "cannot mix foreach side-effects with conditional reduction".to_string()
@@ -345,13 +331,14 @@ fn analyze_block(
                     if outer_bindings.is_empty() {
                         if keyed_filter.is_some() || keyed_add_expr.is_some() {
                             return Err(
-                                "only one accumulation statement is supported for #[scoped(...)]"
+                                "only one accumulation statement is supported for #[group_by(...)]"
                                     .to_string(),
                             );
                         }
                         if if_expr.else_branch.is_some() {
-                            return Err("if-guard in scoped reduction cannot have an else branch"
-                                .to_string());
+                            return Err(
+                                "if-guard in reduction cannot have an else branch".to_string()
+                            );
                         }
                         keyed_filter = Some((*if_expr.cond).clone());
                         keyed_add_expr = Some(parse_assign_add_target_from_block(
@@ -362,16 +349,20 @@ fn analyze_block(
                     }
                 }
                 if outer_bindings.is_empty() {
-                    return Err("if-guards are only supported with scoped reduction".to_string());
+                    return Err("if-guards are only supported with reduction".to_string());
                 }
                 if outer_if.is_some() || sum_expr.is_some() || push_expr.is_some() {
-                    return Err(
-                        "only one if-guard is supported in outer scoped reduction".to_string()
-                    );
+                    return Err("only one if-guard is supported in #[reduce]".to_string());
                 }
                 outer_if = Some(if_expr.clone());
             }
             Stmt::Expr(expr, _) => {
+                if expr_has_attr(expr, "reduce") || expr_has_attr(expr, "group_by") {
+                    return Err(
+                        "#[reduce] and #[group_by(...)] can only be applied to let bindings"
+                            .to_string(),
+                    );
+                }
                 if callee_is(expr, "select") {
                     if keyed_decl.is_some()
                         || !outer_bindings.is_empty()
@@ -413,7 +404,7 @@ fn analyze_block(
                             continue;
                         } else {
                             return Err(
-                                "only one accumulation statement is supported for #[scoped(...)]"
+                                "only one accumulation statement is supported for #[group_by(...)]"
                                     .to_string(),
                             );
                         }
@@ -440,7 +431,10 @@ fn analyze_block(
                     }
                 } else if matches!(expr, Expr::Binary(bin) if matches!(bin.op, BinOp::AddAssign(_)))
                 {
-                    return Err("+= accumulation requires a #[scoped(...)] binding".to_string());
+                    return Err(
+                        "+= accumulation requires a #[reduce] or #[group_by(...)] binding"
+                            .to_string(),
+                    );
                 } else {
                     effects.push((*expr).clone());
                 }
@@ -456,13 +450,23 @@ fn analyze_block(
                             .to_string(),
                     );
                 }
+                if mac
+                    .attrs
+                    .iter()
+                    .any(|attr| attr.path().is_ident("reduce") || attr.path().is_ident("group_by"))
+                {
+                    return Err(
+                        "#[reduce] and #[group_by(...)] can only be applied to let bindings"
+                            .to_string(),
+                    );
+                }
                 if keyed_decl.is_some()
                     || !outer_bindings.is_empty()
                     || outer_if.is_some()
                     || sum_expr.is_some()
                     || push_expr.is_some()
                 {
-                    return Err("cannot mix foreach side-effects with scoped reduction".to_string());
+                    return Err("cannot mix foreach side-effects with reduction".to_string());
                 }
                 // Re-wrap as an expression so synthesis can emit `#effect;` uniformly.
                 effects.push(Expr::Macro(syn::ExprMacro {
@@ -477,6 +481,11 @@ fn analyze_block(
     if expr_has_attr(&return_expr, "or_default") {
         return Err(
             "#[or_default(...)] can only be applied to select(...) statements".to_string(),
+        );
+    }
+    if expr_has_attr(&return_expr, "reduce") || expr_has_attr(&return_expr, "group_by") {
+        return Err(
+            "#[reduce] and #[group_by(...)] can only be applied to let bindings".to_string(),
         );
     }
 
@@ -499,11 +508,12 @@ fn analyze_block(
 
     let keyed = if let Some((name, basis, ty, init)) = keyed_decl {
         let add_expr = keyed_add_expr
-            .ok_or_else(|| format!("scoped binding `{name}` must be accumulated via +="))?;
+            .ok_or_else(|| format!("#[group_by(...)] binding `{name}` must be accumulated via +="))?;
         if let Some(pred) = &keyed_filter {
             if !expr_references_pat(pred, &final_pat) {
                 return Err(
-                    "scoped if-guard must reference an active dimensional binding".to_string(),
+                    "#[group_by(...)] if-guard must reference an active dimensional binding"
+                        .to_string(),
                 );
             }
         }
@@ -521,7 +531,7 @@ fn analyze_block(
 
     let kind = if !outer_bindings.is_empty() {
         if !effects.is_empty() {
-            return Err("cannot mix foreach side-effects with scoped reduction".to_string());
+            return Err("cannot mix foreach side-effects with reduction".to_string());
         }
 
         // Check whether this is a single-binding `.push(...)` collect, a
@@ -549,16 +559,14 @@ fn analyze_block(
             let return_ident = parse_return_ident(&return_expr)?;
             if return_ident != target.name {
                 return Err(
-                    "mvar function must return the scoped reduction binding (or Ok(<binding>))"
+                    "mvar function must return the #[reduce] binding (or Ok(<binding>))"
                         .to_string(),
                 );
             }
 
             let filter = if let Some(if_expr) = &outer_if {
                 if if_expr.else_branch.is_some() {
-                    return Err(
-                        "if-guard in scoped reduction cannot have an else branch".to_string()
-                    );
+                    return Err("if-guard in reduction cannot have an else branch".to_string());
                 }
                 let pred = (*if_expr.cond).clone();
                 let refs_dim = expr_references_pat(&pred, &final_pat)
@@ -613,13 +621,13 @@ fn analyze_block(
             }
         } else {
             let if_expr = outer_if.ok_or_else(|| {
-                "multiple scoped bindings require an `if <cond> { ... }` reduction block"
+                "multiple #[reduce] bindings require an `if <cond> { ... }` reduction block"
                     .to_string()
             })?;
             if if_expr.else_branch.is_some() {
-                return Err("if-guard in scoped reduction cannot have an else branch".to_string());
+                return Err("if-guard in reduction cannot have an else branch".to_string());
             }
-            let assignments = parse_scoped_assignments(&if_expr.then_branch, &outer_bindings)?;
+            let assignments = parse_reduce_assignments(&if_expr.then_branch, &outer_bindings)?;
             let return_idents = parse_return_idents(&return_expr)?;
             if return_idents.len() != outer_bindings.len()
                 || return_idents
@@ -628,7 +636,7 @@ fn analyze_block(
                     .any(|(ret, s)| ret != &s.name)
             {
                 return Err(
-                    "mvar function return expression must match the declared scoped bindings"
+                    "mvar function return expression must match the declared #[reduce] bindings"
                         .to_string(),
                 );
             }
@@ -643,7 +651,7 @@ fn analyze_block(
     } else {
         if keyed.is_some() {
             return Err(
-                "dimensional #[scoped(...)] reduction must be reduced to a function-scoped binding before returning"
+                "#[group_by(...)] reduction must be reduced to a #[reduce] binding before returning"
                     .to_string(),
             );
         }
@@ -672,7 +680,6 @@ fn analyze_block(
         final_stream,
         final_pat,
         keyed,
-        outer_scopes,
         has_or_default,
         kind,
     })
@@ -1246,37 +1253,35 @@ fn parse_dimension(name: &syn::Ident, expr: &Expr) -> Result<Dimension, String> 
     })
 }
 
-/// Parses a `#[scoped(...)]` attribute into its basis identifiers.
-///
-/// Bare `#[scoped]` is shorthand for function scope and returns `None`.
-fn parse_scoped_attr(attr: &syn::Attribute) -> Result<Option<Vec<syn::Ident>>, String> {
+/// Parses a `#[group_by(<dim>)]` attribute into its single dimensional key identifier.
+fn parse_group_by_attr(attr: &syn::Attribute) -> Result<syn::Ident, String> {
     if matches!(attr.meta, syn::Meta::Path(_)) {
-        return Ok(None);
+        return Err(
+            "#[group_by(...)] requires a dimensional variable, e.g. #[group_by(word)]; use #[reduce] for a global reduction"
+                .to_string(),
+        );
     }
     let args = attr
         .parse_args_with(
             syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated,
         )
         .map_err(|_| {
-            "#[scoped(...)] expects one or more basis identifiers, e.g. #[scoped(word)] or #[scoped(min, max)], or bare #[scoped] for function scope"
+            "#[group_by(...)] expects a single dimensional variable identifier, e.g. #[group_by(word)]"
                 .to_string()
         })?;
-    if args.is_empty() {
-        return Err("#[scoped()] requires at least one basis identifier; use bare #[scoped] for function scope".to_string());
-    }
-    Ok(Some(args.into_iter().collect()))
-}
-
-/// Compares two function-scope bases as sets, ignoring `ctx`, so `#[scoped]`,
-/// `#[scoped(b, a)]` and `#[scoped(ctx, a, b)]` all match in a function with
-/// parameters `ctx`, `a` and `b`.
-fn same_basis(a: &[syn::Ident], b: &[syn::Ident], ctx_name: &syn::Ident) -> bool {
-    let covers = |x: &[syn::Ident], y: &[syn::Ident]| {
-        x.iter()
-            .filter(|id| *id != ctx_name)
-            .all(|id| y.contains(id))
+    let mut iter = args.into_iter();
+    let Some(first) = iter.next() else {
+        return Err(
+            "#[group_by(...)] requires a dimensional variable, e.g. #[group_by(word)]; use #[reduce] for a global reduction"
+                .to_string(),
+        );
     };
-    covers(a, b) && covers(b, a)
+    if iter.next().is_some() {
+        return Err(
+            "#[group_by(...)] currently supports a single dimensional variable".to_string(),
+        );
+    }
+    Ok(first)
 }
 
 fn parse_assign_add_target_from_block(block: &Block, target: &syn::Ident) -> Result<Expr, String> {
@@ -1310,34 +1315,36 @@ fn parse_assign_add_target(expr: &Expr, target: &syn::Ident) -> Result<Expr, Str
     Ok((*bin.right).clone())
 }
 
-fn parse_scoped_assignments(
+fn parse_reduce_assignments(
     block: &Block,
-    targets: &[ScopedBinding],
-) -> Result<Vec<ScopedAssign>, String> {
+    targets: &[ReduceBinding],
+) -> Result<Vec<ReduceAssign>, String> {
     if block.stmts.is_empty() {
-        return Err("conditional scoped reduction body must not be empty".to_string());
+        return Err("conditional reduction body must not be empty".to_string());
     }
 
     let mut assignments = Vec::with_capacity(block.stmts.len());
     for stmt in &block.stmts {
         let Stmt::Expr(Expr::Assign(assign), _) = stmt else {
             return Err(
-                "conditional scoped reduction body must consist of `<binding> = <expr>;` assignments"
+                "conditional reduction body must consist of `<binding> = <expr>;` assignments"
                     .to_string(),
             );
         };
         let Expr::Path(lhs_path) = assign.left.as_ref() else {
-            return Err("assignment target must be a scoped binding identifier".to_string());
+            return Err("assignment target must be a #[reduce] binding identifier".to_string());
         };
         let Some(target) = lhs_path.path.get_ident() else {
-            return Err("assignment target must be a simple scoped binding identifier".to_string());
+            return Err(
+                "assignment target must be a simple #[reduce] binding identifier".to_string(),
+            );
         };
         if !targets.iter().any(|s| &s.name == target) {
             return Err(format!(
-                "assignment target `{target}` is not a declared scoped binding"
+                "assignment target `{target}` is not a declared #[reduce] binding"
             ));
         }
-        assignments.push(ScopedAssign {
+        assignments.push(ReduceAssign {
             target: target.clone(),
             value: (*assign.right).clone(),
         });
@@ -1382,7 +1389,7 @@ fn parse_return_ident(expr: &Expr) -> Result<syn::Ident, String> {
         Expr::Path(path) => {
             let Some(segment) = path.path.get_ident() else {
                 return Err(
-                    "mvar function must return a simple scoped binding identifier".to_string(),
+                    "mvar function must return a simple #[reduce] binding identifier".to_string(),
                 );
             };
             Ok(segment.clone())
@@ -1390,7 +1397,7 @@ fn parse_return_ident(expr: &Expr) -> Result<syn::Ident, String> {
         Expr::Call(call) if callee_is_ok(&call.func) && call.args.len() == 1 => {
             parse_return_ident(&call.args[0])
         }
-        _ => Err("mvar function must return a simple scoped binding identifier".to_string()),
+        _ => Err("mvar function must return a simple #[reduce] binding identifier".to_string()),
     }
 }
 
@@ -1398,7 +1405,7 @@ fn parse_return_idents(expr: &Expr) -> Result<Vec<syn::Ident>, String> {
     match expr {
         Expr::Path(path) => {
             let Some(segment) = path.path.get_ident() else {
-                return Err("mvar function must return scoped binding identifier(s)".to_string());
+                return Err("mvar function must return #[reduce] binding identifier(s)".to_string());
             };
             Ok(vec![segment.clone()])
         }
@@ -1407,17 +1414,18 @@ fn parse_return_idents(expr: &Expr) -> Result<Vec<syn::Ident>, String> {
             .iter()
             .map(|elem| match elem {
                 Expr::Path(p) => p.path.get_ident().cloned().ok_or_else(|| {
-                    "tuple return elements must be simple scoped binding identifiers".to_string()
+                    "tuple return elements must be simple #[reduce] binding identifiers".to_string()
                 }),
                 _ => Err(
-                    "tuple return elements must be simple scoped binding identifiers".to_string(),
+                    "tuple return elements must be simple #[reduce] binding identifiers"
+                        .to_string(),
                 ),
             })
             .collect(),
         Expr::Call(call) if callee_is_ok(&call.func) && call.args.len() == 1 => {
             parse_return_idents(&call.args[0])
         }
-        _ => Err("mvar function must return scoped binding identifier(s)".to_string()),
+        _ => Err("mvar function must return #[reduce] binding identifier(s)".to_string()),
     }
 }
 
@@ -1758,7 +1766,7 @@ mod tests {
         let on_if = analyze_err(syn::parse_quote! {
             fn f(ctx: &MvarCtx, xs: Vec<i32>) {
                 let v = from_seq(ctx, xs);
-                #[scoped]
+                #[reduce]
                 let mut total: i32;
                 #[or_default(v)]
                 if v > 0 {
@@ -1777,5 +1785,181 @@ mod tests {
             }
         });
         assert!(on_effect.contains("can only be applied to select(...)"), "{on_effect}");
+    }
+
+    #[test]
+    fn rejects_invalid_reduce_attrs() {
+        let with_arg = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) -> i32 {
+                let v = from_seq(ctx, xs);
+                #[reduce(v)]
+                let mut total: i32;
+                total += v;
+                total
+            }
+        });
+        assert!(
+            with_arg.contains("#[reduce] does not take arguments"),
+            "{with_arg}"
+        );
+
+        let empty_parens = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) -> i32 {
+                let v = from_seq(ctx, xs);
+                #[reduce()]
+                let mut total: i32;
+                total += v;
+                total
+            }
+        });
+        assert!(
+            empty_parens.contains("#[reduce] does not take arguments"),
+            "{empty_parens}"
+        );
+
+        let dup = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) -> i32 {
+                let v = from_seq(ctx, xs);
+                #[reduce]
+                #[reduce]
+                let mut total: i32;
+                total += v;
+                total
+            }
+        });
+        assert!(dup.contains("duplicate #[reduce]"), "{dup}");
+    }
+
+    #[test]
+    fn rejects_invalid_group_by_attrs() {
+        let bare = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) -> i32 {
+                let v = from_seq(ctx, xs);
+                #[group_by]
+                let mut count: i32;
+                count += 1;
+                count
+            }
+        });
+        assert!(bare.contains("requires a dimensional variable"), "{bare}");
+
+        let empty = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) -> i32 {
+                let v = from_seq(ctx, xs);
+                #[group_by()]
+                let mut count: i32;
+                count += 1;
+                count
+            }
+        });
+        assert!(empty.contains("requires a dimensional variable"), "{empty}");
+
+        let multi = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<(i32, i32)>, ys: Vec<(i32, i32)>) {
+                let a = from_seq(ctx, xs);
+                let b = from_seq(ctx, ys);
+                select(a.0 == b.0);
+                #[group_by(a, b)]
+                let mut count: i32;
+                count += 1;
+                #[reduce]
+                let mut total: i32;
+                total += count;
+                total
+            }
+        });
+        assert!(
+            multi.contains("single dimensional variable"),
+            "{multi}"
+        );
+
+        let param_key = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, min: i64, max: i64) -> i64 {
+                let v = range(ctx, min, max);
+                #[group_by(min)]
+                let mut total: i64;
+                total += v;
+                total
+            }
+        });
+        assert!(
+            param_key.contains("must be an active dimensional binding"),
+            "{param_key}"
+        );
+
+        let dup = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) -> i32 {
+                let v = from_seq(ctx, xs);
+                #[group_by(v)]
+                #[group_by(v)]
+                let mut count: i32;
+                count += 1;
+                #[reduce]
+                let mut total: i32;
+                total += count;
+                total
+            }
+        });
+        assert!(dup.contains("duplicate #[group_by(...)]"), "{dup}");
+    }
+
+    #[test]
+    fn rejects_combined_and_misplaced_reduction_attrs() {
+        let combined = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) -> i32 {
+                let v = from_seq(ctx, xs);
+                #[reduce]
+                #[group_by(v)]
+                let mut count: i32;
+                count += 1;
+                count
+            }
+        });
+        assert!(
+            combined.contains("cannot combine #[reduce] and #[group_by(...)]"),
+            "{combined}"
+        );
+
+        let on_if = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) -> i32 {
+                let v = from_seq(ctx, xs);
+                #[reduce]
+                let mut total: i32;
+                #[reduce]
+                if v > 0 {
+                    total += v;
+                }
+                total
+            }
+        });
+        assert!(
+            on_if.contains("can only be applied to let bindings"),
+            "{on_if}"
+        );
+
+        let on_select = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) {
+                let v = from_seq(ctx, xs);
+                #[group_by(v)]
+                select(v > 0);
+                let _ = v;
+            }
+        });
+        assert!(
+            on_select.contains("can only be applied to let bindings"),
+            "{on_select}"
+        );
+
+        let on_macro = analyze_err(syn::parse_quote! {
+            fn f(ctx: &MvarCtx, xs: Vec<i32>) {
+                let v = from_seq(ctx, xs);
+                #[reduce]
+                println!("{v}");
+            }
+        });
+        assert!(
+            on_macro.contains("can only be applied to let bindings"),
+            "{on_macro}"
+        );
     }
 }

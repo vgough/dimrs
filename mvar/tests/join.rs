@@ -10,7 +10,7 @@ fn join_users_orders(
     let order = from_seq(ctx, orders);
     select(user.0 == order.0);
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, order.1));
     out
@@ -26,7 +26,7 @@ fn join_and_sum(
     let order = from_seq(ctx, orders);
     select(user.0 == order.0);
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut total: u32;
     total += order.1;
     total
@@ -42,7 +42,7 @@ fn join_with_filter_and_conjunction(
     let order = from_seq(ctx, orders);
     select(user.0 == order.0 && order.1 >= 150);
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, order.1));
     out
@@ -61,7 +61,7 @@ fn join_three_way(
     select(user.0 == order.0);
     select(order.1 == price.0);
 
-    #[scoped(users, orders, prices)]
+    #[reduce]
     let mut out: Vec<(String, String, u32)>;
     out.push((user.1, order.1, price.1));
     out
@@ -79,14 +79,14 @@ fn join_three_way_single_select(
     let price = from_seq(ctx, prices);
     select(user.0 == order.0 && order.1 == price.0);
 
-    #[scoped(users, orders, prices)]
+    #[reduce]
     let mut out: Vec<(String, String, u32)>;
     out.push((user.1, order.1, price.1));
     out
 }
 
 #[mvar_entry]
-fn join_with_scoped_reduction(
+fn join_with_grouped_reduction(
     ctx: &MvarCtx,
     users: Vec<(String, String)>,
     orders: Vec<(String, u32)>,
@@ -95,11 +95,11 @@ fn join_with_scoped_reduction(
     let order = from_seq(ctx, orders);
     select(user.0 == order.0);
 
-    #[scoped(user)]
+    #[group_by(user)]
     let mut spent: u32;
     spent += order.1;
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, spent));
     out
@@ -109,7 +109,7 @@ fn join_with_scoped_reduction(
 fn select_single_dimension_filter(ctx: &MvarCtx, values: Vec<i32>) -> Recipe<Vec<i32>> {
     let v = from_seq(ctx, values);
     select(v > 2);
-    #[scoped(values)]
+    #[reduce]
     let mut out: Vec<i32>;
     out.push(v * 10);
     out
@@ -125,7 +125,7 @@ fn bound_join(
     let order = from_seq(ctx, orders);
     select(user.0 == order.0);
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, order.1));
     out
@@ -142,7 +142,7 @@ fn join_inspect_and_count(
     select(user.0 == order.0);
     assert_eq!(user.0, order.0);
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut count: u64;
     count += 1;
     count
@@ -241,9 +241,9 @@ fn three_way_chained_join() {
 }
 
 #[test]
-fn inner_join_followed_by_scoped_reduction() {
+fn inner_join_followed_by_grouped_reduction() {
     let ctx = MvarCtx::new();
-    let mut result = join_with_scoped_reduction(&ctx, sample_users(), sample_orders()).unwrap();
+    let mut result = join_with_grouped_reduction(&ctx, sample_users(), sample_orders()).unwrap();
     result.sort();
     assert_eq!(
         result,
@@ -275,7 +275,7 @@ fn inner_join_works_with_mvar_bind() {
 }
 
 #[test]
-fn inner_join_supports_side_effect_before_scoped_reduction() {
+fn inner_join_supports_side_effect_before_reduction() {
     let ctx = MvarCtx::new();
     assert_eq!(
         join_inspect_and_count(&ctx, sample_users(), sample_orders()).unwrap(),
@@ -294,7 +294,7 @@ fn left_join_users_orders(
     #[or_default(order)]
     select(user.0 == order.0);
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, order.1));
     out
@@ -311,7 +311,7 @@ fn right_join_users_orders(
     #[or_default(user)]
     select(user.0 == order.0);
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, order.1));
     out
@@ -328,7 +328,7 @@ fn left_join_swapped_operands(
     #[or_default(order)]
     select(order.0 == user.0);
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, order.1));
     out
@@ -345,14 +345,14 @@ fn full_join_users_orders(
     #[or_default(user, order)]
     select(user.0 == order.0);
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, order.1));
     out
 }
 
 #[mvar_entry]
-fn left_join_scoped_sum(
+fn left_join_grouped_sum(
     ctx: &MvarCtx,
     users: Vec<(String, String)>,
     orders: Vec<(String, u32)>,
@@ -362,11 +362,11 @@ fn left_join_scoped_sum(
     #[or_default(order)]
     select(user.0 == order.0);
 
-    #[scoped(user)]
+    #[group_by(user)]
     let mut spent: u32;
     spent += order.1;
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, spent));
     out
@@ -385,7 +385,7 @@ fn three_way_left_joins(
     #[or_default(order, price)]
     select(user.0 == order.0 && order.1 == price.0);
 
-    #[scoped(users, orders, prices)]
+    #[reduce]
     let mut out: Vec<(String, String, u32)>;
     out.push((user.1, order.1, price.1));
     out
@@ -404,7 +404,7 @@ fn three_way_inner_then_left(
     #[or_default(price)]
     select(user.0 == order.0 && order.1 == price.0);
 
-    #[scoped(users, orders, prices)]
+    #[reduce]
     let mut out: Vec<(String, String, u32)>;
     out.push((user.1, order.1, price.1));
     out
@@ -423,7 +423,7 @@ fn three_way_full_then_right(
     #[or_default(user, order)]
     select(user.0 == order.0 && order.1 == price.0);
 
-    #[scoped(users, orders, prices)]
+    #[reduce]
     let mut out: Vec<(String, String, u32)>;
     out.push((user.1, order.1, price.1));
     out
@@ -443,7 +443,7 @@ fn two_step_default_joined_stream(
     #[or_default(user, order)]
     select(order.1 == price.0);
 
-    #[scoped(users, orders, prices)]
+    #[reduce]
     let mut out: Vec<(String, String, u32)>;
     out.push((user.1, order.1, price.1));
     out
@@ -460,7 +460,7 @@ fn composite_key_left_join(
     #[or_default(order)]
     select(user.0 == order.0 && user.1 == order.1);
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.2, order.2));
     out
@@ -477,7 +477,7 @@ fn composite_key_left_join_flipped(
     #[or_default(order)]
     select(user.0 == order.0 && order.1 == user.1);
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.2, order.2));
     out
@@ -507,7 +507,7 @@ fn bound_left_join(
     #[or_default(order)]
     select(user.0 == order.0);
 
-    #[scoped(users, orders)]
+    #[reduce]
     let mut out: Vec<(String, u32)>;
     out.push((user.1, order.1));
     out
@@ -620,9 +620,9 @@ fn outer_joins_handle_empty_inputs_and_duplicates() {
 }
 
 #[test]
-fn left_join_followed_by_scoped_sum_yields_zero_for_unmatched() {
+fn left_join_followed_by_grouped_sum_yields_zero_for_unmatched() {
     let ctx = MvarCtx::new();
-    let mut result = left_join_scoped_sum(&ctx, sample_users(), sample_orders()).unwrap();
+    let mut result = left_join_grouped_sum(&ctx, sample_users(), sample_orders()).unwrap();
     result.sort();
     assert_eq!(
         result,

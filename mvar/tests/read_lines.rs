@@ -52,7 +52,7 @@ fn path_str(path: &Path) -> &str {
 #[mvar_entry]
 fn collect_file_lines(ctx: &MvarCtx, filename: &str) -> Recipe<Vec<String>> {
     let line = read_lines(ctx, filename);
-    #[scoped(filename)]
+    #[reduce]
     let mut lines: Vec<String>;
     lines.push(line);
     lines
@@ -61,7 +61,7 @@ fn collect_file_lines(ctx: &MvarCtx, filename: &str) -> Recipe<Vec<String>> {
 #[mvar_entry]
 fn collect_file_lines_direct_ref(ctx: &MvarCtx, filename: &str) -> Recipe<Vec<String>> {
     let line = read_lines(ctx, filename);
-    #[scoped(filename)]
+    #[reduce]
     let mut lines: Vec<_>;
     lines.push(line);
     lines
@@ -70,7 +70,7 @@ fn collect_file_lines_direct_ref(ctx: &MvarCtx, filename: &str) -> Recipe<Vec<St
 #[mvar]
 fn collect_file_lines_bound(ctx: &MvarCtx, filename: &str) -> Vec<String> {
     let line = read_lines(ctx, filename);
-    #[scoped(filename)]
+    #[reduce]
     let mut lines: Vec<String>;
     lines.push(line);
     lines
@@ -81,15 +81,15 @@ fn top_word_in_file(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
     let line = read_lines(ctx, filename);
     let word = from_seq(ctx, line.split(' ').map(str::to_lowercase));
 
-    #[scoped(word)]
+    #[group_by(word)]
     let mut count: i32;
     if !word.is_empty() {
         count += 1;
     }
 
-    #[scoped(filename)]
+    #[reduce]
     let mut best: String;
-    #[scoped(filename)]
+    #[reduce]
     let mut best_count: i32;
     if count > best_count {
         best = word;
@@ -103,7 +103,7 @@ fn top_word_in_file(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
 fn collect_lines_from_paths(ctx: &MvarCtx, paths: Vec<String>) -> Recipe<Vec<String>> {
     let path = from_seq(ctx, paths);
     let line = read_lines(ctx, &path);
-    #[scoped(paths)]
+    #[reduce]
     let mut out: Vec<String>;
     out.push(line);
     out

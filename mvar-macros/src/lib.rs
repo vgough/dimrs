@@ -38,7 +38,7 @@ use expand::{expand_entry, expand_generator, expand_mvar};
 /// #[mvar_entry]
 /// fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
 ///     let i = range(ctx, min, max);
-///     #[scoped] // shorthand for function scope, same as #[scoped(min, max)]
+///     #[reduce]
 ///     let mut total: i64;
 ///     total += i;
 ///     total

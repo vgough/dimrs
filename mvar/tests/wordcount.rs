@@ -10,15 +10,15 @@ fn top_word_from_lines(ctx: &MvarCtx, lines: Vec<String>) -> Recipe<(String, i32
     let word = from_seq(ctx, line.split(' ').map(str::to_string));
     let word = to_lower(word);
 
-    #[scoped(word)]
+    #[group_by(word)]
     let mut count: i32;
     if !word.is_empty() {
         count += 1;
     }
 
-    #[scoped(lines)]
+    #[reduce]
     let mut best: String;
-    #[scoped(lines)]
+    #[reduce]
     let mut best_count: i32;
     if count > best_count {
         best = word;
@@ -34,15 +34,15 @@ fn top_word_bound(ctx: &MvarCtx, lines: Vec<String>) -> (String, i32) {
     let word = from_seq(ctx, line.split(' ').map(str::to_string));
     let word = to_lower(word);
 
-    #[scoped(word)]
+    #[group_by(word)]
     let mut count: i32;
     if !word.is_empty() {
         count += 1;
     }
 
-    #[scoped(lines)]
+    #[reduce]
     let mut best: String;
-    #[scoped(lines)]
+    #[reduce]
     let mut best_count: i32;
     if count > best_count {
         best = word;
@@ -58,13 +58,13 @@ fn count_repeated_words(ctx: &MvarCtx, lines: Vec<String>) -> Recipe<i32> {
     let word = from_seq(ctx, line.split(' ').map(str::to_string));
     let word = to_lower(word);
 
-    #[scoped(word)]
+    #[group_by(word)]
     let mut count: i32;
     if !word.is_empty() {
         count += 1;
     }
 
-    #[scoped(lines)]
+    #[reduce]
     let mut repeated: i32;
     if count > 1 {
         repeated += 1;
@@ -103,7 +103,7 @@ fn wordcount_works_with_mvar_bind() {
 }
 
 #[test]
-fn nested_scoped_reduction_sum() {
+fn nested_reduction_sum() {
     let ctx = MvarCtx::new();
     let lines = vec![
         "one two two".to_string(),

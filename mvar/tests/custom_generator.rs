@@ -13,7 +13,7 @@ fn evens(ctx: &MvarCtx, min: i64, max: i64) -> PCollection<i64> {
 #[mvar_entry]
 fn sum_evens(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = evens(ctx, min, max);
-    #[scoped(min, max)]
+    #[reduce]
     let mut total: i64;
     total += i;
     total
@@ -29,7 +29,7 @@ fn custom_generator_drives_an_mvar_pipeline() {
 #[mvar_entry]
 fn sum_large_evens(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = evens(ctx, min, max);
-    #[scoped(min, max)]
+    #[reduce]
     let mut total: i64;
     if i > 4 {
         total += i;
