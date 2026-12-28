@@ -1,9 +1,12 @@
 //! Built-in dimensional constructors ("generators") and helpers.
 //!
-//! These mirror the Go `mvar` package API. Each `#[mvar_generator]` function
-//! below is a normal user of the public generator mechanism — nothing here
-//! is special-cased by `mvar-macros`. Third-party crates can define their
-//! own generators the exact same way; see [`crate::mvar_generator`].
+//! Use [`range`] for integers, [`from_seq`] for an iterator or collection,
+//! and [`read_lines`] for a file. These generators use the same
+//! [`crate::mvar_generator`] API available to other crates.
+//!
+//! Inside a pipeline, the macro uses the generator's `produce` method to
+//! process every element. A direct call outside a pipeline collects the
+//! source and returns its first element, panicking on failure or empty input.
 
 use std::io::BufRead;
 
@@ -52,16 +55,47 @@ pub fn range(ctx: &MvarCtx, min: i64, max: i64) -> PCollection<i64> {
     source(ctx, min..max)
 }
 
-/// Constrains dimensional combinations to those satisfying `cond`.
+/// Filters or joins streams inside an `#[mvar_entry]` or `#[mvar]` body.
+/// This function has no effect when called outside a pipeline.
 ///
 /// When `cond` equates keys from two independent dimensions (for example,
 /// `select(user.0 == order.0)`), the macro compiles it into an inner join.
 /// When `cond` references a single dimension, it compiles into a filter.
 ///
-/// Annotating a `select(...)` statement with `#[or_default(var, ...)]` turns
-/// unmatched rows for the listed variable(s) into `Default::default()`, enabling
-/// left, right, and full outer joins (for example,
-/// `#[or_default(order)] select(user.0 == order.0);`). Annotated `select(...)`
-/// calls only allow equality join clauses (`lhs == rhs`); place filter
-/// predicates in a separate `select(...)` statement.
+/// # Outer joins
+///
+/// List the variables that may be missing in `#[or_default(...)]`. Each
+/// missing value is filled with `Default::default()`. Default the right side
+/// for a left join, the left side for a right join, or both for a full join.
+/// An annotated statement accepts only equality joins. Put filters in a
+/// separate `select` statement.
+///
+/// ```
+/// use mvar::{from_seq, mvar_entry, select, MvarCtx, Recipe};
+///
+/// #[mvar_entry]
+/// fn amounts(
+///     ctx: &MvarCtx,
+///     users: Vec<u32>,
+///     orders: Vec<(u32, u32)>,
+/// ) -> Recipe<Vec<(u32, u32)>> {
+///     let user = from_seq(ctx, users);
+///     let order = from_seq(ctx, orders);
+///     #[or_default(order)]
+///     select(user == order.0);
+///
+///     #[reduce]
+///     let mut rows: Vec<(u32, u32)>;
+///     rows.push((user, order.1));
+///     rows
+/// }
+///
+/// fn main() -> anyhow::Result<()> {
+///     let ctx = MvarCtx::new();
+///     let mut rows = amounts(&ctx, vec![1, 2], vec![(1, 100)]).run()?;
+///     rows.sort();
+///     assert_eq!(rows, vec![(1, 100), (2, 0)]);
+///     Ok(())
+/// }
+/// ```
 pub fn select(_cond: bool) {}

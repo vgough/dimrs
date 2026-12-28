@@ -1,29 +1,57 @@
-# Dimensional Programming in Rust (`dimrs`)
+# Dimensional programming in Rust (`dimrs`)
 
-`dimrs` is a Rust workspace (`mvar` and `mvar-macros`) implementing the `mvar` dimensional programming model entirely through procedural macros.
+With `mvar`, you write an operation on one value and the pipeline applies it to
+every value in a stream. Inside a pipeline, a variable like `i` in `println!("{i}")`
+stands for each integer in a range. This is a *dimensional variable*.
 
-## Overview
+The workspace contains the [`mvar` library](mvar) and its
+[procedural macros](mvar-macros). Start with the examples below or go to
+the [pipeline reference](docs/pipelines.md) for the macro rules.
 
-The `mvar` model treats programs as operating over *dimensional variables* — values that simultaneously represent a stream of possibilities, executing downstream logic over every element or matched combination. In Go this requires an external code-generation tool (the `_mvar` suffix convention) because Go lacks compile-time metaprogramming. In Rust, the transformation is performed at compile time by proc macros built with `syn`, `quote`, and `proc-macro2`:
+## Run your first pipeline
 
-- `#[mvar_entry]`: Primary entry point for top-level pipelines. Takes `&MvarCtx` as its first parameter, accepts and returns non-dimensional values (no `PCollection<_>`), constructs an Ironbeam v5 pipeline lazily, and returns a `Recipe<T>` (or `Recipe<T, E>`).
-- `#[mvar]`: Rewrites a function into an eager pipeline wrapper accessed via `bind!(fn_name)`, while retaining the rewritten sequential body for type-checking.
-- `#[mvar_generator]`: Marks a function returning `PCollection<T>` as a dimensional constructor usable inside `#[mvar_entry]` / `#[mvar]` bodies.
-- `#[reduce]` and `#[group_by(dim)]`: Declare reduction accumulators inside a pipeline body — either global across the whole call (`#[reduce]`) or keyed to an active dimensional variable (`#[group_by(word)]`).
+From the workspace root, run [`linear.rs`](mvar/examples/linear.rs).
 
-Because proc macros operate purely syntactically and **cannot infer types of local variables**, dimensional identification relies on call-site conventions rather than type resolution. A rewritten copy of the original sequential function body is retained (with `#[reduce]`, `#[group_by]`, and `#[or_default]` attributes stripped, `#[group_by]` keys and `Default` bounds checked, and missing initializers filled in with `Default::default()`) so the Rust compiler performs full type checking after macro expansion.
+```sh
+cargo run -p mvar --example linear
+```
 
-***
-
-## Quick Examples
-
-### Lazy Sum and Plan Inspection
-
-Calling an `#[mvar_entry]` function builds the Ironbeam pipeline graph without executing it, returning a `Recipe<T>`. You can inspect the plan before running it with `.run()` (or accessing the result via `.unwrap()`, `.as_ref()`, etc., which runs once and caches the result):
+The first part prints the integers 1 through 9. Here it is on its own.
 
 ```rust
 use mvar::{mvar_entry, range, MvarCtx, Recipe};
 
+#[mvar_entry]
+fn printall(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<()> {
+    let i = range(ctx, min, max);
+    println!("i = {i}");
+}
+
+fn main() -> anyhow::Result<()> {
+    let ctx = MvarCtx::new();
+    let pending = printall(&ctx, 1, 10);
+    pending.run()?;
+    Ok(())
+}
+```
+
+`range` is a **generator**. It supplies each integer from `min` up to, but
+excluding, `max`. The final `println!` runs once per integer. The result is
+`()` because the function only prints.
+
+### When does it run?
+
+`#[mvar_entry]` turns the function into a pipeline builder. Calling it with
+a context (`&MvarCtx`) builds a fresh graph and returns a **recipe**.
+The call to `.run()` consumes the recipe, executes the pipeline and returns
+a `Result`. You can reuse the same context for the next pipeline.
+
+## Return one total
+
+The second part of `linear.rs` replaces the print statement with a **reduction**.
+A reduction combines many values into one result.
+
+```rust
 #[mvar_entry]
 fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     let i = range(ctx, min, max);
@@ -32,201 +60,274 @@ fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
     total += i;
     total
 }
+```
 
-fn main() -> anyhow::Result<()> {
-    let ctx = MvarCtx::new();
-    let pending = sum(&ctx, 1, 11);
-    println!("{}", pending.explain()?); // inspect without executing
-    let total = pending.run()?;         // execute and get 55
-    println!("sum = {total}");
-    Ok(())
+`#[reduce]` declares one accumulator for the entire call. It starts at
+`Default::default()` (zero here). You can supply a starting value with
+`let mut total: i64 = 100;` under the same attribute. With the original
+zero start, `sum(&ctx, 1, 11).run()?` adds 1 through 10 and returns `55`.
+
+## Transform each value
+
+The following snippets show parts of the examples. Follow the source links
+for complete programs, including imports and inputs.
+
+[`collect.rs`](mvar/examples/collect.rs) starts with a vector of integers.
+`from_seq` accepts an `IntoIterator` and builds an in-memory source.
+
+```rust
+let value = from_seq(ctx, numbers);
+let value = value * 2;
+```
+
+The second `let` is a **map**. Each input produces one output, so
+`[1, 2, 3, 4]` becomes `[2, 4, 6, 8]`. The new binding replaces the previous
+one on this stream. You can also call an ordinary Rust function here.
+
+### Collect values into a vector
+
+A reduction can build a collection. Use `.push()` for each item and return
+the accumulator from a function with return type `Recipe<Vec<i32>>`.
+
+```rust
+#[reduce]
+let mut result: Vec<i32>;
+result.push(value);
+result
+```
+
+### Keep only matching values
+
+In `collect.rs`, an `if` guards the push. Only `6` and `8` pass, so the
+example prints `[6, 8]`. The same kind of guard works around `+=`.
+
+```rust
+if value > 4 {
+    result.push(value);
 }
 ```
 
-### Inner Join via `select`
+### Filter between transformations
 
-Independent dimensions are combined via equality predicates in `select(...)`. Side-effects written before a reduction become pass-through `inspect` stages on the active stream:
+To filter before another transformation, use `select` on a single stream.
+In [`explain_pipeline.rs`](mvar/examples/explain_pipeline.rs), only doubled
+values above 100 reach the addition. The second filter keeps multiples of five.
 
 ```rust
-use mvar::{from_seq, mvar_entry, select, MvarCtx, Recipe};
-
-#[mvar_entry]
-fn join(ctx: &MvarCtx, users: Vec<(String, String)>, orders: Vec<(String, u32)>) -> Recipe<u64> {
-    let user = from_seq(ctx, users);
-    let order = from_seq(ctx, orders);
-    select(user.0 == order.0); // inner join of two independent dimensions
-    println!("{user:?} {order:?}");
-
-    #[reduce]
-    let mut count: u64;
-    count += 1;
-    count
-}
+let value = value * 2;
+select(value > 100);
+let value = value + 10;
+select(value % 5 == 0);
 ```
 
-### Multi-Stage Dimensions and Reductions (Word Count)
+## Count items by key
 
-Dependent generators expand each element into a new stream (lines → words), `#[group_by(word)]` performs a partial reduction per word, and `#[reduce]` reduces across the whole call:
+The `fruit_counts` function in [`explain_pipeline.rs`](mvar/examples/explain_pipeline.rs)
+counts each distinct fruit name. `#[group_by(name)]` gives each name its own
+accumulator. If you run the recipe on the example's five inputs, you get
+`("apple", 2)`, `("banana", 2)` and `("cherry", 1)`.
 
 ```rust
-use mvar::{from_seq, mvar_entry, read_lines, MvarCtx, Recipe};
+let name = from_seq(ctx, fruit);
+#[group_by(name)]
+let mut count: i32;
+count += 1;
 
-#[mvar_entry]
-fn top_word(ctx: &MvarCtx, filename: &str) -> Recipe<(String, i32)> {
-    let line = read_lines(ctx, filename);
-    let word = from_seq(ctx, line.split(' ').map(str::to_string));
-    let word = to_lower(word);
-
-    #[group_by(word)]
-    let mut count: i32;
-    if !word.is_empty() {
-        count += 1;
-    }
-
-    #[reduce]
-    let mut best: String;
-    #[reduce]
-    let mut best_count: i32;
-    if count > best_count {
-        best = word;
-        best_count = count;
-    }
-
-    (best, best_count)
-}
-
-fn to_lower(word: String) -> String {
-    word.to_lowercase()
-}
+#[reduce]
+let mut result: Vec<(String, i32)>;
+result.push((name, count));
+result
 ```
 
-### Custom Generators
+Grouping leaves one value per key. Use a final `#[reduce]` to turn those
+values into a single result, here a vector of pairs. A keyed accumulator
+supports `+=` and an optional initializer applied once per key.
 
-Any crate can define generators using `#[mvar_generator]` with `source(...)` (in-memory iterator) or `streaming_source(...)` (lazily opened on execution, as used by `read_lines`):
+## Find the most frequent word
+
+[`wordcount.rs`](mvar/examples/wordcount.rs) reads its own source file.
+It counts words the same way `fruit_counts` counts names, then keeps the
+most frequent word.
+
+### Read a file one line at a time
 
 ```rust
-use mvar::{mvar_generator, source, MvarCtx, PCollection};
-
-#[mvar_generator]
-fn evens(ctx: &MvarCtx, min: i64, max: i64) -> PCollection<i64> {
-    source(ctx, (min..max).filter(|n| n % 2 == 0).collect::<Vec<_>>())
-}
+let line = read_lines(ctx, filename);
 ```
 
-***
+`read_lines` opens the file when the pipeline runs. Each line is a `String`
+without its line ending. File open and read errors surface through `.run()`.
 
-## The Core Execution Model
-
-In `mvar`, each dimensional variable belongs to an active stream backed by an Ironbeam v5 `PCollection<T>`:
-
-- **Root generators**: A generator call whose non-`ctx` arguments do not reference any active stream opens a new independent stream.
-- **Dependent generators**: A generator call referencing a single active stream becomes a 1-to-many `flat_map` expansion over that stream (e.g., `line` → `word`).
-- **Derived expressions**: A `let` binding whose initializer references a single active stream (and is not a generator call) becomes an elementwise `map` on that stream (e.g., `let value = value * 2;` or `let word = to_lower(word);`).
-- **`select(...)` filtering and joins**:
-  - A predicate referencing a single stream compiles to a `filter`.
-  - An equality predicate (`lhs == rhs`) spanning two distinct streams compiles to an **inner join** (`join_inner_named`), merging their binding patterns so both variables stay in scope.
-  - Annotating a `select(...)` statement with `#[or_default(var, ...)]` allows the listed variable(s) to take `Default::default()` when unmatched, compiling to **left**, **right**, or **full outer joins** (`join_left_named`, `join_right_named`, `join_full_named`), including N-way equality joins and composite tuple keys.
-    - Annotated `select(...)` statements only allow equality join clauses (`lhs == rhs`); place pre- or post-join filters in separate `select(...)` statements so evaluation order is explicit.
-    - Defaulted variables must implement `Default`, and all variables belonging to an already-joined stream must be listed together to default that side.
-    - Because unmatched rows hold `Default::default()` rather than `None`, counts like `count += 1` still see unmatched rows and later joins keyed on a defaulted variable can match real default keys.
-  - Conjunctions (`&&`) are split into clauses and processed iteratively, supporting N-way chained joins in a single `select(...)` or across multiple `select(...)` calls.
-  - Unjoined independent dimensions do **not** form an implicit Cartesian product — analysis rejects reducing, deriving from, inspecting, or chaining across multiple unjoined streams until they are joined via `select(lhs == rhs)`.
-- **Side-effects**: Statements referencing an active stream become pass-through `inspect` stages when followed by further pipeline stages or reductions, or terminal `foreach` stages when no reduction is declared.
-- **Explicit reductions (`#[reduce]` and `#[group_by]`)**:
-  - **Keyed reduction**: `#[group_by(dim)]` groups and sums by a single active dimensional variable (`+=`, with an optional `if` guard).
-  - **Global reduction**: `#[reduce]` reduces across the whole function call (takes no arguments).
-  - **Initializers**: Explicit initializers (e.g., `let mut total: i64 = 100;` or `let mut best: i32 = i32::MIN;`) are supported; omitting the initializer defaults to `Default::default()`.
-  - **Supported reduction shapes**: Global sum (`+=`), collection (`Vec::push` / `.push(...)`), and conditional reduction (`if <cond> { target = value; ... }`), each with optional keyed pre-aggregation.
-
-The workspace compiles against Ironbeam v5 (`v5.0.0`) via runtime helpers in `mvar/src/runtime.rs`:
-
-| `mvar` construct | Ironbeam v5 operation |
-| --- | --- |
-| Root generator (`source` / `streaming_source`) | `Pipeline::from_iter` / `Pipeline::bounded_source` |
-| Derived `let` binding | `map_named` |
-| Side-effect before reduction (`inspect`) / terminal `foreach` | `map_named` |
-| Single-stream `select(...)` / `if` guard | `filter_named` |
-| Dependent generator (`ctx` first arg referencing stream) | `flat_map_named` |
-| Equi-join `select(lhs == rhs)` (with optional `#[or_default(...)]`) | `map_named` (key) + `join_{inner,left,right,full}_named` + `map_named` (flatten) |
-| Keyed `#[group_by(dim)]` | `sum_per_key_named` (plus `map_named` for explicit initializer) |
-| Global `#[reduce]` sum | `sum_globally_named` |
-| Global `#[reduce]` conditional fold | `combine_globally_lifted_named` |
-| Global `#[reduce]` `.push(...)` collect | `map_named` + collect into accumulator |
-| Plan / execute (`Recipe` & `DirectRunner`) | `DirectRunner::{explain, validate, run_collect}` |
-
-***
-
-## Analysis Pass: Identifying Dimensional Variables
-
-The analysis pass (`mvar-macros/src/analyze`) is purely syntactic and reads the annotated function's parameter names (recording the first `&MvarCtx` parameter name, e.g. `ctx`):
-
-1. **Generator call**: Any `let` binding whose RHS is a plain-path function call with `ctx` as its first argument is treated as a dimensional constructor — regardless of which crate defines it.
-2. **Derived binding**: A `let` binding whose RHS references a single active stream (without `ctx` as first arg) is treated as a `Map` on that stream. Plain non-dimensional `let` bindings that do not reference an active stream or carry `#[reduce]` / `#[group_by(...)]` are currently rejected.
-3. **Reductions**: A `let` binding annotated with `#[group_by(dim)]` is classified as a keyed partial reduction over an active dimensional variable, while `#[reduce]` declares a global reduction across the whole call.
+### Expand each line into words
 
 ```rust
-let line = read_lines(ctx, filename);                        // root generator (new stream)
-let word = from_seq(ctx, line.split(' ').map(str::to_string)); // dependent generator (flat_map)
-let word = to_lower(word);                                   // derived binding (map)
+let word = from_seq(ctx, line.split(' ').map(str::to_string));
+let word = to_lower(word);
+```
 
+This `from_seq` depends on `line`. It runs for each line and flattens the
+results into one stream of words. The example's `to_lower` helper calls
+`word.to_lowercase()`. Splitting on literal spaces leaves punctuation
+attached and can produce empty strings.
+
+### Skip empty words when counting
+
+```rust
 #[group_by(word)]
-let mut count: i32;                                          // keyed reduction (sum_per_key)
+let mut count: i32;
+if !word.is_empty() {
+    count += 1;
+}
 ```
 
-For third-party generators, `#[mvar_generator]` splits a function `fn foo(ctx: &MvarCtx, ...) -> PCollection<T>` into two public items sharing the name `foo`:
+The guard filters out empty strings before grouping. Each remaining word
+gets one count across all lines.
 
-- A scalar surface function `fn foo(ctx: &MvarCtx, ...) -> T` (value namespace) used to type-check call sites.
-- An empty `enum foo` (type namespace) with an associated `foo::produce(ctx: &MvarCtx, ...) -> PCollection<T>` function that synthesis invokes, which automatically registers the generator in `mvar::registry` via a `std::sync::Once` hook on first run. No manual registration, marker traits, or changes to `mvar` are needed.
+### Keep the winning pair
 
-Internally, analysis tracks active streams (`StreamId` + nested `BindPat`) and lowers the body into an IR (`MvarProgram`) consisting of:
-
-- `ops: Vec<StreamOp>` (`Source`, `FlatMap`, `Map`, `Filter`, `Inspect`, `Join`),
-- optional `keyed: Option<KeyedReduction>`, and
-- terminal `kind: ProgramKind` (`Sum`, `Collect`, `ConditionalReduce`, or `Foreach`).
-
-***
-
-## Synthesis Pass: Generating an Ironbeam Pipeline
-
-Synthesis (`mvar-macros/src/synthesize/ironbeam.rs`) emits calls to `mvar::__private` runtime helpers (`mvar/src/runtime.rs`) instead of raw loops:
-
-1. **Enter pipeline**: `build_recipe` (for `#[mvar_entry]`) or `run_eager` (for `#[mvar]`) calls `MvarCtx::enter_function` to record the active function name and reset the context's `Pipeline`.
-2. **Build stream graph**: Each `Source` calls `<gen>::produce(...)`, followed by `flat_map_gen`, `map`, `filter`, `inspect`, and `join_{inner,left,right,full}` according to `ops`.
-3. **Apply reductions / sinks**: Emits `sum_per_key` (or `sum_per_key_with_init`) for keyed reductions, then `sum_globally`, `fold_globally`, `foreach`, or collection into the target accumulator.
-4. **Wrap execution**:
-   - `#[mvar_entry]` attaches a terminal `.output(...)` node and returns a **lazy** `Recipe<T, E>`. Methods such as `.explain()`, `.explain_with(&JobConfig)`, `.plan()`, `.plan_with(&JobConfig)`, `.graph()`, and `.validate()` inspect the Ironbeam graph without executing it or opening streaming sources. Accessing the value (`.run()`, `.unwrap()`, `.as_ref()`, etc.) runs the pipeline through `DirectRunner::run_collect` using the configured `ExecutionMode` (`Sequential` or `Parallel`) and caches the result.
-   - `#[mvar]` executes eagerly via `MvarCtx::collect` (`collect_seq` or `collect_par`) when invoked through `bind!`.
-5. **Retain type-check body**: Both macros keep a rewritten copy of the original function body (marked `#[allow(dead_code, clippy::vec_init_then_push)]`) so standard Rust type checking validates user expressions, field accesses, `#[group_by(...)]` keys, and `#[or_default(...)]` `Default` bounds.
-
-***
-
-## Built-ins and Execution Modes
-
-- **Standard library (`mvar::stdlib`, re-exported from `mvar`)**:
-  - `range(ctx, min, max)` — half-open integer range `[min, max)` via `source`.
-  - `from_seq(ctx, iter)` — any `IntoIterator<Item = T>` via `source`.
-  - `read_lines(ctx, filename)` — lazy line-by-line file streaming via `streaming_source`.
-  - `select(cond)` — filter or equi-join constraint (supports `#[or_default(var, ...)]` for outer joins).
-- **Execution mode**: Create the context with `MvarCtx::new()` (default `ExecutionMode::Sequential`) or `MvarCtx::with_mode(ExecutionMode::Parallel)`.
-
-## Running Tests and Examples
-
-Run the test suite:
-
-```bash
-cargo nextest run
-# or: task test
-# or: cargo test --workspace
+```rust
+#[reduce]
+let mut best: String;
+#[reduce]
+let mut best_count: i32;
+if count > best_count {
+    best = word;
+    best_count = count;
+}
+(best, best_count)
 ```
 
-Run any of the included examples (`linear`, `collect`, `gbk`, `select`, `wordcount`, `explain_pipeline`):
+This **conditional reduction** updates both accumulators together whenever
+a larger count appears. Return them in declaration order. The entry function
+returns `Recipe<(String, i32)>`. A tie does not replace the current winner,
+so avoid relying on which tied word wins.
 
-```bash
+## Match two streams
+
+[`gbk.rs`](mvar/examples/gbk.rs) starts with two independent inputs. Each
+user is an `(id, name)` pair and each order is an `(id, amount)` pair.
+An equality between streams in `select` makes an **inner join**.
+
+```rust
+let user = from_seq(ctx, users);
+let order = from_seq(ctx, orders);
+select(user.0 == order.0);
+```
+
+Both variables are now available for each matching pair. Alice has two
+orders, Bob has one and Charlie has none. The join produces three pairs.
+Independent streams must be joined before you can use them together.
+There is no implicit Cartesian product.
+
+### Inspect a pair before counting it
+
+```rust
+println!("{user:?} {order:?}");
+#[reduce]
+let mut count: u64;
+count += 1;
+count
+```
+
+Here the print statement passes each pair through to the reduction.
+The example prints the pairs and then `matches = 3`.
+
+### Keep unmatched rows
+
+[`select.rs`](mvar/examples/select.rs) adds an order for 999 with no matching
+user. Each variant collects `(user.1, order.1)` and sorts the result after
+running. Put `#[or_default(...)]` immediately above the join and name the
+variable that **may be missing**.
+
+```rust
+#[or_default(order)]
+select(user.0 == order.0);
+```
+
+| Attribute above the same `select` | Join | Rows in addition to the three matches |
+| --- | --- | --- |
+| None | Inner | None |
+| `#[or_default(order)]` | Left | `("Charlie", 0)` |
+| `#[or_default(user)]` | Right | `("", 999)` |
+| `#[or_default(user, order)]` | Full | Both extra rows |
+
+Missing values use the variable's `Default` implementation. A subsequent
+`count += 1` includes these rows, and a default key can match a real key
+in a later join.
+
+### Combine join conditions
+
+Use `&&` or successive `select` calls to join more streams. With
+`#[or_default(...)]`, only equality joins are allowed in that statement.
+Multiple equalities between the same two sides form a composite key.
+Put filters in separate `select` calls before or after the join. To default
+an already joined side, list every variable on that side.
+
+## Inspect a plan without running it
+
+Run [`explain_pipeline.rs`](mvar/examples/explain_pipeline.rs) to see how
+Ironbeam plans the transformations above.
+
+```rust
+let elem = elementwise(&ctx, (1..=100_i32).collect());
+let plan = elem.plan()?;
+println!("{}", plan.explain());
+assert!(!plan.materialized);
+assert!(!elem.is_evaluated());
+```
+
+`.plan()` returns a `PlanSummary`. Use `.explain()` directly on the recipe
+if you only need text. The example shows three plans.
+
+| Function | What to look for |
+| --- | --- |
+| `elementwise` | Doubling each value and keeping multiples of three run in one streaming stage (`materialized == false`). |
+| `fruit_counts` | Grouping needs to bring values together by key (`materialized == true`). |
+| `fused_pipeline` | Alternating maps and filters share a streaming stage with the final map to `(value / 100, value)`. |
+
+### Preview a different batch size
+
+```rust
+let fused = fused_pipeline(&ctx, (1..=10_000_i32).collect());
+let config = JobConfig {
+    buffer_budget_elements: 1_024,
+    ..JobConfig::default()
+};
+let plan = fused.plan_with(&config)?;
+assert_eq!(plan.batch_limit, 1_024);
+assert!(!fused.is_evaluated());
+```
+
+`plan_with` and `explain_with` use the supplied `mvar::JobConfig` for that
+inspection only. To inspect the logical graph or check it for errors, use
+`.graph()?` or `.validate()?`. None of these calls opens a streaming source.
+
+### Access the result
+
+`.is_evaluated()` checks whether a result is cached. Borrowing the result
+with `.as_ref()` or checking `.is_ok()` evaluates a pending recipe once and
+caches either success or failure. A later `.run()` takes that result without
+running the pipeline again.
+
+### Choose an execution mode
+
+`MvarCtx::new()` selects sequential execution. For parallel execution, build
+the recipe with `MvarCtx::with_mode(ExecutionMode::Parallel)`.
+
+## Run the examples and tests
+
+```sh
 cargo run -p mvar --example linear
 cargo run -p mvar --example collect
+cargo run -p mvar --example wordcount
 cargo run -p mvar --example gbk
 cargo run -p mvar --example select
-cargo run -p mvar --example wordcount
 cargo run -p mvar --example explain_pipeline
-# or: task example -- explain_pipeline
+cargo test --workspace
 ```
+
+With Task installed, `task example -- collect` runs an example and `task test`
+runs `cargo nextest run`. Use `cargo test --doc --workspace` for doctests.
+
+For custom generators, eager execution and details of how the macros
+translate these examples, see the [pipeline reference](docs/pipelines.md).

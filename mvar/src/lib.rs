@@ -1,15 +1,35 @@
 //! Dimensional programming in Rust via proc macros.
 //!
-//! Programs annotated with [`mvar_entry`] (or [`mvar`]) operate over
-//! *dimensional variables* — values that represent an entire set of
-//! possibilities. The macro rewrites sequential-looking code into an
-//! [Ironbeam](https://github.com/nhubbard/ironbeam) pipeline.
+//! Inside an [`mvar_entry`] function, a *dimensional variable* stands for
+//! each value in a stream. Here [`range`] supplies the integers 1 through 10
+//! and `#[reduce]` adds them to a single total.
 //!
-//! - [`mvar_entry`]: top-level entry — non-dimensional I/O; builds a lazy
-//!   pipeline returning [`Recipe`].
-//! - [`mvar_generator`]: builds a dimensional value from non-dimensional inputs
-//!   (e.g. [`range`]); definable by any crate.
-//! - [`mvar`]: pipeline body retained for type-checking; run via [`bind`].
+//! ```
+//! use mvar::{mvar_entry, range, MvarCtx, Recipe};
+//!
+//! #[mvar_entry]
+//! fn sum(ctx: &MvarCtx, min: i64, max: i64) -> Recipe<i64> {
+//!     let i = range(ctx, min, max);
+//!     #[reduce]
+//!     let mut total: i64;
+//!     total += i;
+//!     total
+//! }
+//!
+//! fn main() -> anyhow::Result<()> {
+//!     let ctx = MvarCtx::new();
+//!     let pending = sum(&ctx, 1, 11);
+//!     assert!(!pending.is_evaluated());
+//!     assert_eq!(pending.run()?, 55);
+//!     Ok(())
+//! }
+//! ```
+//!
+//! Calling `sum` builds an [Ironbeam](https://github.com/nhubbard/ironbeam)
+//! pipeline. The returned [`Recipe`] lets you inspect it before execution.
+//! See [`stdlib`] for built-in generators and [`select`] for filters and joins.
+//! Use [`mvar_generator`] to add a generator. For eager execution, see
+//! [`macro@mvar`] and [`bind!`].
 
 // `#[mvar]`, `#[mvar_entry]`, and `#[mvar_generator]` expand to code that
 // references this crate via absolute `::mvar::...` paths, so that the same
@@ -37,10 +57,10 @@ pub use stdlib::{from_seq, range, read_lines, select};
 /// Execution mode for an mvar pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExecutionMode {
-    /// Run the pipeline sequentially (`collect_seq`).
+    /// Run the pipeline sequentially.
     #[default]
     Sequential,
-    /// Run the pipeline in parallel (`collect_par`).
+    /// Use the available parallelism, falling back to one worker.
     Parallel,
 }
 
@@ -120,10 +140,8 @@ impl MvarCtx {
         self.pipeline.borrow().clone()
     }
 
-    /// Returns the fully-qualified name of the `#[mvar_entry]` / `#[mvar]`
-    /// function currently executing, if any.
-    ///
-    /// Set by generated `mvar_impl` wrappers at pipeline entry.
+    /// Returns the fully qualified name of the most recently entered pipeline
+    /// function, or `None` before the first call or after [`Self::clear_function`].
     pub fn function_name(&self) -> Option<&'static str> {
         self.function_name.get()
     }
@@ -171,12 +189,22 @@ impl MvarCtx {
 /// Builds a `PCollection<T>` source from an in-memory iterator, attached to
 /// `ctx`'s pipeline.
 ///
-/// This is the standard building block for `#[mvar_generator]` producers:
+/// The iterator is consumed while building the source. Use [`streaming_source`]
+/// to defer opening the input until execution.
 ///
-/// ```ignore
+/// ```
+/// use mvar::{mvar_generator, source, MvarCtx, PCollection};
+///
 /// #[mvar_generator]
-/// fn range(ctx: &MvarCtx, min: i64, max: i64) -> PCollection<i64> {
-///     source(ctx, min..max)
+/// fn evens(ctx: &MvarCtx, min: i64, max: i64) -> PCollection<i64> {
+///     source(ctx, (min..max).filter(|n| n % 2 == 0))
+/// }
+///
+/// fn main() -> anyhow::Result<()> {
+///     let ctx = MvarCtx::new();
+///     let values = evens::produce(&ctx, 1, 7);
+///     assert_eq!(ctx.collect(values)?, vec![2, 4, 6]);
+///     Ok(())
 /// }
 /// ```
 pub fn source<T, I>(ctx: &MvarCtx, iter: I) -> PCollection<T>
@@ -192,9 +220,8 @@ where
 /// Builds a lazily-streamed `PCollection<T>` source attached to `ctx`'s
 /// pipeline.
 ///
-/// Unlike [`source`], which eagerly collects an in-memory iterator into a `Vec`,
-/// `open` is only called when the pipeline executes and returns an iterator
-/// yielding elements on demand one at a time.
+/// The pipeline calls `open` during execution to obtain an iterator that
+/// yields elements on demand.
 ///
 /// `config_digest` identifies the source configuration for Ironbeam planning
 /// and checkpointing; if empty, the generated node key is used as a fallback.

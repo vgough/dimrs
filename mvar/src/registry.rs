@@ -1,11 +1,9 @@
-//! Link-time registry of mvar generators.
+//! Runtime registry of mvar generators.
 //!
-//! Every `#[mvar_generator]` producer registers itself here the first time it
-//! runs, via a `LazyLock` hook emitted by the macro. This lets `mvar` (and
-//! user code) introspect and validate what's linked into the binary without
-//! needing a compile-time list of known generators — any crate can define new
-//! ones. Entry / `#[mvar]` functions are not registered here; Ironbeam tracks
-//! pipeline nodes directly.
+//! The first call to a generator's `produce` method registers its name using
+//! [`std::sync::Once`]. For a root generator this happens when building the
+//! recipe. [`list_producers`] includes only registered generators. Pipeline
+//! entry functions do not register here.
 
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
@@ -35,7 +33,7 @@ fn registry() -> &'static RwLock<Registry> {
     REGISTRY.get_or_init(|| RwLock::new(Registry::new()))
 }
 
-/// Registers a producer entry. Called from macro-generated startup hooks.
+/// Registers a producer entry on first use.
 #[doc(hidden)]
 pub fn register_producer(entry: ProducerEntry) {
     registry()

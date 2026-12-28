@@ -7,19 +7,10 @@ use syn::{FnArg, GenericArgument, Ident, ItemFn, Pat, PathArguments, ReturnType,
 /// Expands a `#[mvar_generator]` producer function.
 ///
 /// The annotated function must take `&MvarCtx` as its first parameter and
-/// return `PCollection<T>`. It is split into two public items sharing the
-/// function's name (Rust keeps the value and type namespaces separate):
-///
-/// - a scalar **surface** function (same signature, but returning `T`) used
-///   to type-check call sites when the enclosing `#[mvar]` body is *not*
-///   macro-expanded (e.g. when called directly, outside a pipeline);
-/// - an uninhabited **producer** carrier (an empty `enum` of the same name)
-///   whose `produce` associated function is the original body, returning
-///   `PCollection<T>`. `#[mvar]` synthesis calls this when building the
-///   equivalent pipeline.
-///
-/// Both are registered in [`mvar::registry`] under `{module_path}::{name}`
-/// for introspection.
+/// return `PCollection<T>`. Two items share the original name and visibility.
+/// The scalar function returns `T` so the retained body can type-check.
+/// The empty enum carries the `produce` method used by generated pipelines.
+/// Its first call registers `{module_path}::{name}` in `mvar::registry`.
 pub fn expand_generator(input: ItemFn) -> TokenStream {
     match try_expand_generator(input) {
         Ok(tokens) => tokens,

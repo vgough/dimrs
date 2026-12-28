@@ -24,10 +24,9 @@ struct PipelineMeta {
 /// [`graph`](Self::graph), and [`validate`](Self::validate) inspect the graph
 /// without executing it.
 ///
-/// Accessing the value or error (via [`run`](Self::run), [`unwrap`](Self::unwrap),
-/// [`is_ok`](Self::is_ok), [`as_ref`](Self::as_ref), etc.) runs the pipeline on
-/// first access and caches the resulting `Result<T, E>` for any subsequent
-/// accesses.
+/// Borrowing methods such as [`Self::as_ref`] and [`Self::is_ok`] run a pending
+/// pipeline once and cache its `Result<T, E>`. [`Self::run`] consumes the recipe,
+/// returning the cached result or executing the pipeline if needed.
 #[must_use = "a Recipe pipeline is lazy and does nothing unless run or accessed"]
 pub struct Recipe<T, E = anyhow::Error> {
     meta: Option<PipelineMeta>,
@@ -163,7 +162,36 @@ impl<T, E> Recipe<T, E> {
 
     /// Lowers the pipeline to an Ironbeam [`PlanSummary`](ironbeam::PlanSummary)
     /// using an explicit [`JobConfig`](ironbeam::JobConfig), without running the
-    /// pipeline.
+    /// pipeline. The configuration applies only to this plan. [`Self::run`]
+    /// still uses the execution mode selected when building the recipe.
+    ///
+    /// ```
+    /// use mvar::{from_seq, mvar_entry, select, JobConfig, MvarCtx, Recipe};
+    ///
+    /// #[mvar_entry]
+    /// fn doubles(ctx: &MvarCtx, numbers: Vec<i32>) -> Recipe<Vec<i32>> {
+    ///     let value = from_seq(ctx, numbers);
+    ///     let value = value * 2;
+    ///     select(value > 4);
+    ///     #[reduce]
+    ///     let mut result: Vec<i32>;
+    ///     result.push(value);
+    ///     result
+    /// }
+    ///
+    /// fn main() -> anyhow::Result<()> {
+    ///     let pending = doubles(&MvarCtx::new(), (1..=10_000).collect());
+    ///     let config = JobConfig {
+    ///         buffer_budget_elements: 1_024,
+    ///         ..JobConfig::default()
+    ///     };
+    ///     let plan = pending.plan_with(&config)?;
+    ///     assert_eq!(plan.batch_limit, 1_024);
+    ///     assert!(!plan.materialized);
+    ///     assert!(!pending.is_evaluated());
+    ///     Ok(())
+    /// }
+    /// ```
     pub fn plan_with(&self, config: &ironbeam::JobConfig) -> anyhow::Result<ironbeam::PlanSummary> {
         let meta = self
             .meta
@@ -207,7 +235,8 @@ impl<T, E> Recipe<T, E> {
         Ok(())
     }
 
-    /// Returns `true` if the pipeline has already been executed and its result cached.
+    /// Returns `true` if a result is cached, including an error from building
+    /// the pipeline. This check never triggers execution.
     pub fn is_evaluated(&self) -> bool {
         self.cache.get().is_some()
     }
